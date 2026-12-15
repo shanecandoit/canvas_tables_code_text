@@ -113,12 +113,28 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
                         ui.horizontal(|ui| {
                             let (header_rect, response) =
                                 ui.allocate_exact_size(Vec2::new(186.0, 18.0), Sense::drag());
+                            // Six-dot grip drawn with the painter. (The
+                            // Braille glyph ⠿ this replaced isn't in Inter
+                            // or egui's bundled fonts, so it rendered as a
+                            // missing-glyph box; shapes can't go missing.)
+                            let dot = Color32::from_gray(150);
+                            let grip_x = header_rect.min.x + 3.0;
+                            let grip_y = header_rect.center().y;
+                            for dx in [0.0_f32, 5.0] {
+                                for dy in [-4.5_f32, 0.0, 4.5] {
+                                    ui.painter().circle_filled(
+                                        Pos2::new(grip_x + dx, grip_y + dy),
+                                        1.4,
+                                        dot,
+                                    );
+                                }
+                            }
                             ui.painter().text(
-                                Pos2::new(header_rect.min.x + 2.0, header_rect.center().y),
+                                Pos2::new(header_rect.min.x + 16.0, header_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                "⠿  Text box",
+                                "Text box",
                                 FontId::proportional(13.0),
-                                Color32::from_gray(200),
+                                Color32::from_gray(210),
                             );
                             if response.dragged() {
                                 interacted = true;

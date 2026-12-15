@@ -20,17 +20,16 @@ const JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../fonts/JetBrainsMono-Bold.t
 pub fn definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
 
-    fonts.font_data.insert(
-        "inter".to_owned(),
-        std::sync::Arc::new(FontData::from_static(INTER_VARIABLE)),
-    );
+    fonts
+        .font_data
+        .insert("inter".to_owned(), FontData::from_static(INTER_VARIABLE));
     fonts.font_data.insert(
         "jetbrains-mono".to_owned(),
-        std::sync::Arc::new(FontData::from_static(JETBRAINS_MONO_REGULAR)),
+        FontData::from_static(JETBRAINS_MONO_REGULAR),
     );
     fonts.font_data.insert(
         "jetbrains-mono-bold".to_owned(),
-        std::sync::Arc::new(FontData::from_static(JETBRAINS_MONO_BOLD)),
+        FontData::from_static(JETBRAINS_MONO_BOLD),
     );
 
     // Inter first for proportional text; the bundled fallback chain
@@ -45,7 +44,10 @@ pub fn definitions() -> FontDefinitions {
     // never falls back to a proportional face.
     fonts.families.insert(
         FontFamily::Monospace,
-        vec!["jetbrains-mono".to_owned(), "jetbrains-mono-bold".to_owned()],
+        vec![
+            "jetbrains-mono".to_owned(),
+            "jetbrains-mono-bold".to_owned(),
+        ],
     );
 
     fonts

@@ -1,5 +1,6 @@
 mod app;
 mod canvas;
+mod fonts;
 mod view;
 
 fn main() -> eframe::Result<()> {
@@ -13,6 +14,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Canvas Text Boxes",
         options,
-        Box::new(|_cc| Ok(Box::new(app::App::default()))),
+        Box::new(|cc| {
+            cc.egui_ctx.set_fonts(fonts::definitions());
+            Ok(Box::new(app::App::default()))
+        }),
     )
 }
