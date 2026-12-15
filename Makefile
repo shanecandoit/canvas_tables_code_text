@@ -3,6 +3,8 @@
 
 .PHONY: build run check clippy fmt test clean
 
+all: fmt test clippy check build
+
 ## Build the app (debug binary in target/debug/)
 build:
 	cargo build
