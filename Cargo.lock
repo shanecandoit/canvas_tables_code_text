@@ -708,6 +708,7 @@ dependencies = [
  "egui",
  "hex",
  "mlua",
+ "png",
  "serde",
  "serde-value",
  "serde_json",

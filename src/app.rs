@@ -5,6 +5,8 @@
 //! [`Model::update`]. Nothing mutates the model during rendering.
 
 use egui::{Pos2, Vec2};
+use std::io;
+use std::path::{Path, PathBuf};
 
 use crate::canvas::Camera;
 use crate::lua;
@@ -59,6 +61,7 @@ pub enum Msg {
     BringToFront(u64),
     PanBy(Vec2),
     Zoom { factor: f32, center: Pos2 },
+    TakeScreenshot,
 }
 
 impl Default for Model {
@@ -134,7 +137,7 @@ impl Model {
             }
             Msg::ResizeBox { id, new_size } => {
                 if let Some(b) = self.boxes.iter_mut().find(|b| b.id == id) {
-                    b.size = Vec2::new(new_size.x.max(100.0), new_size.y.max(60.0));
+                    b.size = Vec2::new(new_size.x.max(100.0), new_size.y.max(100.0));
                 }
             }
             Msg::SetHidden { id, hidden } => {
@@ -166,6 +169,7 @@ impl Model {
             Msg::Zoom { factor, center } => {
                 self.camera.zoom_by(factor, center, Pos2::ZERO); // canvas_min will be applied in canvas
             }
+            Msg::TakeScreenshot => {}
         }
     }
 
@@ -179,14 +183,89 @@ impl Model {
 #[repr(C)]
 pub struct App {
     model: Model,
+    screenshot_status: String,
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut msgs = Vec::new();
-        view::render(ctx, &self.model, &mut msgs);
+        view::render(ctx, &self.model, &self.screenshot_status, &mut msgs);
         for msg in msgs {
-            self.model.update(msg);
+            if matches!(msg, Msg::TakeScreenshot) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            } else {
+                self.model.update(msg);
+            }
         }
+
+        let screenshots = ctx.input(|input| {
+            input
+                .raw
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        for screenshot in screenshots {
+            match save_screenshot(screenshot.as_ref()) {
+                Ok(path) => {
+                    self.screenshot_status = format!("Saved {}", path.display());
+                }
+                Err(error) => {
+                    self.screenshot_status = format!("Screenshot failed: {error}");
+                }
+            }
+        }
+    }
+}
+
+/// Save an egui screenshot as a PNG in the workspace `screenshots/` folder.
+pub fn save_screenshot(image: &egui::ColorImage) -> io::Result<PathBuf> {
+    save_screenshot_to(image, Path::new("screenshots"))
+}
+
+fn save_screenshot_to(image: &egui::ColorImage, directory: &Path) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(directory)?;
+    let timestamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.fZ");
+    let mut path = directory.join(format!("canvas-{timestamp}.png"));
+    let mut suffix = 1;
+    while path.exists() {
+        path = directory.join(format!("canvas-{timestamp}-{suffix}.png"));
+        suffix += 1;
+    }
+
+    let file = std::fs::File::create(&path)?;
+    let mut encoder = png::Encoder::new(file, image.size[0] as u32, image.size[1] as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut rgba = Vec::with_capacity(image.pixels.len() * 4);
+    for pixel in &image.pixels {
+        rgba.extend_from_slice(&pixel.to_array());
+    }
+    writer
+        .write_image_data(&rgba)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshots_are_saved_as_png_files() {
+        let directory =
+            std::env::temp_dir().join(format!("canvas-shot-test-{}", uuid::Uuid::now_v7()));
+        let image = egui::ColorImage::new([2, 2], egui::Color32::from_rgb(255, 0, 0));
+        let path = save_screenshot_to(&image, &directory).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

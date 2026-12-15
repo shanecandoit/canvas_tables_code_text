@@ -104,6 +104,8 @@ struct QueuedJob {
     job: ExecutionJob,
 }
 
+type TargetedPayload = (String, OutputTarget, BlockPayload);
+
 /// A bounded set of background evaluators. No filesystem, network, clock,
 /// or random globals are passed to Starlark; each job also gets tick and heap limits.
 #[repr(C)]
@@ -122,7 +124,7 @@ impl StarlarkWorker {
             Sha256Hash,
             BTreeMap<String, BlockPayload>,
         >::new()));
-        for index in 0..worker_count.max(1).min(4) {
+        for index in 0..worker_count.clamp(1, 4) {
             let rx = Arc::clone(&shared_rx);
             let tx = result_tx.clone();
             let worker_cas = Arc::clone(&cas);
@@ -211,7 +213,7 @@ fn run_job(
         Err(error) => return failed(request_id, Some(cache_key), error),
     };
     let mut outputs = BTreeMap::new();
-    for (binding, (target, payload)) in target_assignments {
+    for (binding, target, payload) in target_assignments {
         let sha256 = match content_hash(&payload) {
             Ok(hash) => hash,
             Err(error) => return failed(request_id, Some(cache_key), error.to_string()),
@@ -260,24 +262,24 @@ fn failed(request_id: u64, cache_key: Option<Sha256Hash>, error: String) -> Exec
 fn assign_targets(
     mut payloads: BTreeMap<String, BlockPayload>,
     targets: &BTreeMap<String, OutputTarget>,
-) -> Result<Vec<(String, (OutputTarget, BlockPayload))>, String> {
+) -> Result<Vec<TargetedPayload>, String> {
     if payloads.len() == 1 && !payloads.contains_key("default") && targets.len() == 1 {
         let (binding, payload) = payloads.pop_first().expect("one payload exists");
         let (target_binding, target) = targets.iter().next().expect("one target exists");
         let _ = binding;
-        return Ok(vec![(target_binding.clone(), (target.clone(), payload))]);
+        return Ok(vec![(target_binding.clone(), target.clone(), payload)]);
     }
     if payloads.contains_key("default") && targets.len() == 1 && !targets.contains_key("default") {
         let (_, payload) = payloads.pop_first().expect("default payload exists");
         let (binding, target) = targets.iter().next().expect("one target exists");
-        return Ok(vec![(binding.clone(), (target.clone(), payload))]);
+        return Ok(vec![(binding.clone(), target.clone(), payload)]);
     }
     let mut assigned = Vec::new();
     for (binding, payload) in payloads {
         let target = targets
             .get(&binding)
             .ok_or_else(|| format!("no output block is connected for binding '{binding}'"))?;
-        assigned.push((binding, (target.clone(), payload)));
+        assigned.push((binding, target.clone(), payload));
     }
     if assigned.len() != targets.len() {
         return Err("the transform did not return every connected output binding".into());
@@ -648,7 +650,17 @@ mod tests {
         drop(cas);
         if let Ok(metadata) = std::fs::metadata(&object_path) {
             let mut permissions = metadata.permissions();
-            permissions.set_readonly(false);
+            #[cfg(windows)]
+            {
+                // Windows deletion honors a file's read-only flag.
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(0o600);
+            }
             let _ = std::fs::set_permissions(&object_path, permissions);
         }
         std::fs::remove_dir_all(root).unwrap();

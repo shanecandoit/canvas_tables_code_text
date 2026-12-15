@@ -296,6 +296,7 @@ pub fn sanitize_binding(title: &str) -> String {
     if matches!(
         output.as_str(),
         "and"
+            | "assert"
             | "break"
             | "continue"
             | "def"
@@ -413,6 +414,7 @@ mod tests {
             sanitize_binding("2025 Orders (Raw)"),
             "input_2025_orders_raw"
         );
+        assert_eq!(sanitize_binding("assert"), "input_assert");
         assert_eq!(sanitize_binding("☃"), "input");
     }
 }

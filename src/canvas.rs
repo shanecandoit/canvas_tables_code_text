@@ -105,13 +105,13 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
     if pan_delta != Vec2::ZERO {
         msgs.push(Msg::PanBy(pan_delta));
     }
-    if zoom_delta != 1.0 {
-        if let Some(center) = hover_pos {
-            msgs.push(Msg::Zoom {
-                factor: zoom_delta,
-                center,
-            });
-        }
+    if zoom_delta != 1.0
+        && let Some(center) = hover_pos
+    {
+        msgs.push(Msg::Zoom {
+            factor: zoom_delta,
+            center,
+        });
     }
 
     let camera = model.camera.effective(pan_delta);
@@ -144,15 +144,18 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
                     .stroke(Stroke::new(1.0, frame_color))
                     .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
-                        ui.set_min_width(screen_size.x.max(100.0));
-                        ui.set_min_height(screen_size.y.max(60.0));
+                        let content_size = Vec2::new(
+                            (screen_size.x - 16.0).max(84.0),
+                            (screen_size.y - 16.0).max(84.0),
+                        );
+                        ui.set_width(content_size.x);
+                        ui.set_height(content_size.y);
 
                         // Title bar with drag handle and edit mode indicator.
                         ui.horizontal(|ui| {
-                            let (header_rect, response) = ui.allocate_exact_size(
-                                Vec2::new(screen_size.x - 16.0, 18.0),
-                                Sense::drag(),
-                            );
+                            let header_width = (content_size.x - 64.0).max(0.0);
+                            let (header_rect, response) = ui
+                                .allocate_exact_size(Vec2::new(header_width, 18.0), Sense::drag());
                             // Six-dot grip.
                             let dot = Color32::from_gray(150);
                             let grip_x = header_rect.min.x + 3.0;
@@ -180,8 +183,9 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
                             if response.dragged() {
                                 interacted = true;
                                 if !suppress_box_drag {
-                                    // Convert screen delta to world delta.
-                                    let world_delta = response.drag_delta() / camera.zoom;
+                                    let screen_delta =
+                                        ui.ctx().input(|input| input.pointer.delta());
+                                    let world_delta = screen_delta / camera.zoom;
                                     msgs.push(Msg::DragBox {
                                         id: b.id,
                                         delta: world_delta,
@@ -205,28 +209,14 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
 
                         ui.separator();
 
-                        // Resize handle (bottom-right corner).
-                        let (resize_rect, resize_response) =
-                            ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::drag());
-                        ui.painter().rect_stroke(
-                            resize_rect,
-                            0.0,
-                            Stroke::new(1.0, Color32::from_gray(150)),
-                        );
-                        if resize_response.dragged() {
-                            interacted = true;
-                            let world_delta = resize_response.drag_delta() / camera.zoom;
-                            let new_size =
-                                Vec2::new(b.size.x + world_delta.x, b.size.y + world_delta.y);
-                            msgs.push(Msg::ResizeBox { id: b.id, new_size });
-                        }
-
                         // Text edit area.
                         let mut draft = b.text.clone();
-                        let edit = ui.add(
+                        let edit_height = (content_size.y - 60.0).max(24.0);
+                        let edit = ui.add_sized(
+                            Vec2::new(content_size.x, edit_height),
                             egui::TextEdit::multiline(&mut draft)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(if b.edit_mode { 10 } else { 4 })
+                                .desired_width(content_size.x)
+                                .desired_rows(1)
                                 .hint_text(if b.edit_mode {
                                     "Editing... (Ctrl+Enter to commit, Esc to cancel)"
                                 } else {
@@ -239,6 +229,25 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
                                 text: draft,
                             });
                         }
+
+                        // Resize handle at the lower-right corner.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (resize_rect, resize_response) =
+                                ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::drag());
+                            ui.painter().rect_stroke(
+                                resize_rect,
+                                0.0,
+                                Stroke::new(1.0, Color32::from_gray(150)),
+                            );
+                            if resize_response.dragged() {
+                                interacted = true;
+                                let screen_delta = ui.ctx().input(|input| input.pointer.delta());
+                                let world_delta = screen_delta / camera.zoom;
+                                let new_size =
+                                    Vec2::new(b.size.x + world_delta.x, b.size.y + world_delta.y);
+                                msgs.push(Msg::ResizeBox { id: b.id, new_size });
+                            }
+                        });
                         if edit.has_focus() || edit.clicked() {
                             interacted = true;
                         }

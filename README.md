@@ -22,6 +22,8 @@ Other Makefile targets: `make build`, `make check`, `make clippy`,
   (cursor becomes a hand; box drags are suppressed while panning), or
   mouse-wheel / trackpad scroll over the canvas
 - **Zoom:** mouse-wheel / trackpad pinch over the canvas (centered on cursor)
+- **Screenshot:** click **Screenshot** in the toolbar; PNG files are saved to
+  `screenshots/` relative to the directory where the app was launched
 
 ## Architecture
 
@@ -38,13 +40,20 @@ Elm-style split, factored into four layers:
 - `src/canvas.rs` — **Canvas.** Owns `Camera` (offset + zoom) and the
   world→screen transform, draws the dot grid/axes/origin in world space,
   detects pan/zoom gestures, and renders boxes (emitting drag/resize/edit
-  messages).
+  messages). Box editors stay inside their stored dimensions.
 - `src/lua.rs` — **Lua VM.** Embedded `mlua` VM owning the authoritative
   document state (viewport, selection, tool modes, read/edit state). Rust
   provides typed host API for CAS operations, manifest manipulation.
 - `src/canonical.rs` — **RFC 8785 Canonical JSON + SHA-256.**
 - `src/cas.rs` — **Content-Addressed Storage** (`.objects/sha256/`).
 - `src/manifest.rs` — **YAML Manifest** (`.canvas.yaml`).
+- `src/graph.rs` — typed connections, cycle checks, safe input binding
+  names, and longest-path linear ranks.
+- `src/runtime.rs` — sandboxed Starlark evaluator on background workers,
+  deterministic execution cache, and CAS output commits.
+- `src/table_diff.rs` — Have/Want hash verification and structured schema,
+  row-count, and cell differences.
+- `src/lib.rs` — public core-library modules for pipeline integrations.
 - `src/main.rs` — entry point only (module declarations + `run_native`).
 
 ## Origin rule
