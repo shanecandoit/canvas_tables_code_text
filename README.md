@@ -13,30 +13,39 @@ Other Makefile targets: `make build`, `make check`, `make clippy`,
 
 ## Controls
 
-- **Move:** drag a box by its title bar (`⠿ Text box`)
-- **Edit:** click inside a box and type
-- **Add:** use the `+ Add text box` button in the toolbar
-- **Delete:** click the `×` on a box's title bar
-- Clicking a box brings it to the front
+- **Move:** drag a box by its title bar (six-dot grip `⠿`)
+- **Resize:** drag the bottom-right corner handle
+- **Edit:** click the `✎` button or double-click to enter Edit mode;
+  `Ctrl+Enter` to commit, `Esc` to cancel
+- **Hide:** click the `×` button to delete, or use Lua API for hiding
 - **Pan (Excalidraw-style):** middle-mouse drag, `Space` + left-drag
   (cursor becomes a hand; box drags are suppressed while panning), or
   mouse-wheel / trackpad scroll over the canvas
+- **Zoom:** mouse-wheel / trackpad pinch over the canvas (centered on cursor)
 
 ## Architecture
 
-Elm-style split, factored into three layers:
+Elm-style split, factored into four layers:
 
-- `src/app.rs` — **App shell + Elm core.** Owns `Model` (boxes, camera),
-  defines `Msg` (`AddBox`, `DeleteBox`, `SetText`, `DragBox`,
-  `BringToFront`, `PanBy`), and is the only place state changes, in
-  `Model::update`. The `eframe::App` impl is a thin glue loop:
-  render view → collect messages → apply each via `update`.
-- `src/view.rs` — **View.** Toolbar + layout; a function of `&Model`
-  that emits messages and never mutates state.
-- `src/canvas.rs` — **Canvas.** Owns `Camera` and the world→screen
-  transform, draws the dot grid/axes/origin in world space, detects pan
-  gestures, and renders boxes (emitting drag/edit/delete messages).
-- `src/main.rs` — entry point only: declares modules, calls `run_native`.
+- `src/app.rs` — **App shell + Elm core.** Owns `Model` (boxes, camera,
+  Lua VM), defines `Msg` (`AddBox`, `DeleteBox`, `SetText`, `DragBox`,
+  `ResizeBox`, `SetHidden`, `ToggleEditMode`, `CommitEdit`,
+  `BringToFront`, `PanBy`, `Zoom`), and is the only place state changes,
+  in `Model::update`. The `eframe::App` impl is just glue: render view →
+  collect msgs → apply each.
+- `src/view.rs` — **View.** Toolbar + layout as a function of `&Model`
+  that emits messages; delegates the spatial area to the canvas.
+- `src/canvas.rs` — **Canvas.** Owns `Camera` (offset + zoom) and the
+  world→screen transform, draws the dot grid/axes/origin in world space,
+  detects pan/zoom gestures, and renders boxes (emitting drag/resize/edit
+  messages).
+- `src/lua.rs` — **Lua VM.** Embedded `mlua` VM owning the authoritative
+  document state (viewport, selection, tool modes, read/edit state). Rust
+  provides typed host API for CAS operations, manifest manipulation.
+- `src/canonical.rs` — **RFC 8785 Canonical JSON + SHA-256.**
+- `src/cas.rs` — **Content-Addressed Storage** (`.objects/sha256/`).
+- `src/manifest.rs` — **YAML Manifest** (`.canvas.yaml`).
+- `src/main.rs` — entry point only (module declarations + `run_native`).
 
 ## Origin rule
 
@@ -47,3 +56,11 @@ Dragging a box above/left of the origin pins that box at the origin edge
 and pushes every other box down/right by the overflow, so no box ever
 crosses `(0, 0)`. Panning only moves the camera offset — it never moves
 box data, so panned-away boxes are still at their world positions.
+
+## Persistence
+
+- **CAS (Content-Addressed Storage):** Immutable objects in
+  `.objects/sha256/<prefix>/<hash>.json`, keyed by SHA-256 of RFC 8785
+  Canonical JSON.
+- **Manifest:** Human-readable `.canvas.yaml` with layout, viewport, and
+  head hashes pointing into the CAS.

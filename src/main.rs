@@ -1,6 +1,13 @@
 mod app;
+mod canonical;
 mod canvas;
+mod cas;
 mod fonts;
+mod graph;
+mod lua;
+mod manifest;
+mod runtime;
+mod table_diff;
 mod view;
 
 fn main() -> eframe::Result<()> {

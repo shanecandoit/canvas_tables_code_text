@@ -1,14 +1,12 @@
-//! The spatial canvas: camera (pan), world→screen transforms, the
-//! dot-grid/origin backdrop, and the movable text boxes.
+//! The spatial canvas: camera (pan + zoom), world→screen transforms, the
+//! dot-grid/origin backdrop, and the movable/resizable text boxes.
 //!
 //! Panning model (as in Excalidraw): boxes live in unbounded *world*
 //! coordinates (`(0, 0)` is the origin; everything is beneath/right of
-//! it). The camera is just an offset added to every world position when
-//! drawing. Pan gestures change only the offset — world data never moves:
-//! middle-mouse drag, Space+left-drag, or mouse/trackpad scroll.
+//! it). The camera has an offset and zoom. Pan gestures change the offset;
+//! zoom gestures change the zoom factor. World data never moves.
 //!
-//! Rendering emits `Msg`s; it never mutates the model. Zoom can slot into
-//! [`Camera::world_to_screen`] later without touching the model.
+//! Rendering emits `Msg`s; it never mutates the model.
 
 use egui::{
     Align2, Color32, CursorIcon, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, Vec2,
@@ -16,10 +14,12 @@ use egui::{
 
 use crate::app::{Model, Msg};
 
-/// Camera offset: where world `(0, 0)` sits relative to the canvas rect's
-/// top-left corner, in screen points.
+/// Camera with offset and zoom. World `(0, 0)` maps to
+/// `canvas_min + offset` at zoom 1.0.
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub struct Camera {
+    pub zoom: f32,
     pub offset: Vec2,
 }
 
@@ -27,6 +27,7 @@ impl Default for Camera {
     fn default() -> Self {
         Self {
             offset: Vec2::new(20.0, 20.0),
+            zoom: 1.0,
         }
     }
 }
@@ -36,22 +37,33 @@ impl Camera {
         self.offset += delta;
     }
 
-    /// Screen position of world `(0, 0)` for a canvas starting at `canvas_min`.
+    pub fn zoom_by(&mut self, factor: f32, center_screen: Pos2, canvas_min: Pos2) {
+        // Zoom relative to the screen center point.
+        // Convert screen center to world coordinates before zoom.
+        let world_center = self.screen_to_world(canvas_min, center_screen);
+        self.zoom = (self.zoom * factor).clamp(0.1, 10.0);
+        // Adjust offset so the world_center stays at the same screen position.
+        let new_screen_center = self.world_to_screen(canvas_min, world_center);
+        self.offset += center_screen - new_screen_center;
+    }
+
     pub fn origin_screen(&self, canvas_min: Pos2) -> Pos2 {
         canvas_min + self.offset
     }
 
-    /// World → screen. Zoom is 1.0 for now; multiply/divide here when added.
     pub fn world_to_screen(&self, canvas_min: Pos2, world: Pos2) -> Pos2 {
-        self.origin_screen(canvas_min) + (world.to_vec2())
+        self.origin_screen(canvas_min) + (world.to_vec2() * self.zoom)
     }
 
-    /// A copy of this camera shifted by an in-flight pan delta, so the
-    /// frame being drawn already reflects the gesture while the matching
-    /// `Msg::PanBy` is still queued for `update`.
-    fn effective(&self, extra: Vec2) -> Camera {
+    pub fn screen_to_world(&self, canvas_min: Pos2, screen: Pos2) -> Pos2 {
+        let v = (screen - self.origin_screen(canvas_min)) / self.zoom;
+        Pos2::new(v.x, v.y)
+    }
+
+    pub fn effective(&self, extra: Vec2) -> Camera {
         Camera {
             offset: self.offset + extra,
+            zoom: self.zoom,
         }
     }
 }
@@ -60,9 +72,6 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
     let rect = ui.available_rect_before_wrap();
 
     // --- Pan gestures ----------------------------------------------------
-    // Middle-drag, or Space held with the primary button down. Wheel /
-    // trackpad scroll over the canvas pans too. While panning, box drags
-    // are suppressed (Excalidraw turns Space into a temporary hand tool).
     let (pan_delta, panning, space_down) = ui.ctx().input(|i| {
         let middle_down = i.pointer.button_down(PointerButton::Middle);
         let space = i.key_down(Key::Space);
@@ -78,6 +87,16 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
         (delta, panning, space)
     });
 
+    // --- Zoom gestures ---------------------------------------------------
+    let (zoom_delta, hover_pos) = ui.ctx().input(|i| {
+        let zoom = if i.pointer.hover_pos().is_some_and(|p| rect.contains(p)) {
+            i.zoom_delta()
+        } else {
+            1.0
+        };
+        (zoom, i.pointer.hover_pos())
+    });
+
     if panning {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else if space_down {
@@ -86,6 +105,15 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
     if pan_delta != Vec2::ZERO {
         msgs.push(Msg::PanBy(pan_delta));
     }
+    if zoom_delta != 1.0 {
+        if let Some(center) = hover_pos {
+            msgs.push(Msg::Zoom {
+                factor: zoom_delta,
+                center,
+            });
+        }
+    }
+
     let camera = model.camera.effective(pan_delta);
     let suppress_box_drag = panning;
 
@@ -94,29 +122,38 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
 
     // --- Boxes -----------------------------------------------------------
     for b in &model.boxes {
+        if b.hidden {
+            continue;
+        }
         let mut interacted = false;
 
+        let screen_pos = camera.world_to_screen(rect.min, b.pos);
+        let screen_size = Vec2::new(b.size.x * camera.zoom, b.size.y * camera.zoom);
+
         egui::Area::new(egui::Id::new(format!("textbox-{}", b.id)))
-            .fixed_pos(camera.world_to_screen(rect.min, b.pos))
+            .fixed_pos(screen_pos)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
+                let frame_color = if b.edit_mode {
+                    Color32::from_rgb(120, 180, 255)
+                } else {
+                    Color32::from_gray(110)
+                };
                 egui::Frame::none()
                     .fill(Color32::from_gray(38))
-                    .stroke(Stroke::new(1.0, Color32::from_gray(110)))
+                    .stroke(Stroke::new(1.0, frame_color))
                     .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
-                        ui.set_min_width(220.0);
+                        ui.set_min_width(screen_size.x.max(100.0));
+                        ui.set_min_height(screen_size.y.max(60.0));
 
-                        // Title bar: the drag handle. Dragging emits a
-                        // `DragBox` message; the origin/push rule itself
-                        // lives in `Model::update`.
+                        // Title bar with drag handle and edit mode indicator.
                         ui.horizontal(|ui| {
-                            let (header_rect, response) =
-                                ui.allocate_exact_size(Vec2::new(186.0, 18.0), Sense::drag());
-                            // Six-dot grip drawn with the painter. (The
-                            // Braille glyph ⠿ this replaced isn't in Inter
-                            // or egui's bundled fonts, so it rendered as a
-                            // missing-glyph box; shapes can't go missing.)
+                            let (header_rect, response) = ui.allocate_exact_size(
+                                Vec2::new(screen_size.x - 16.0, 18.0),
+                                Sense::drag(),
+                            );
+                            // Six-dot grip.
                             let dot = Color32::from_gray(150);
                             let grip_x = header_rect.min.x + 3.0;
                             let grip_y = header_rect.center().y;
@@ -132,35 +169,69 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
                             ui.painter().text(
                                 Pos2::new(header_rect.min.x + 16.0, header_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                "Text box",
+                                if b.edit_mode {
+                                    "Text box (editing)"
+                                } else {
+                                    "Text box"
+                                },
                                 FontId::proportional(13.0),
                                 Color32::from_gray(210),
                             );
                             if response.dragged() {
                                 interacted = true;
                                 if !suppress_box_drag {
+                                    // Convert screen delta to world delta.
+                                    let world_delta = response.drag_delta() / camera.zoom;
                                     msgs.push(Msg::DragBox {
                                         id: b.id,
-                                        delta: response.drag_delta(),
+                                        delta: world_delta,
                                     });
                                 }
                             }
                             if ui.small_button("×").clicked() {
                                 msgs.push(Msg::DeleteBox(b.id));
                             }
+                            if ui
+                                .small_button(if b.edit_mode { "✓" } else { "✎" })
+                                .clicked()
+                            {
+                                if b.edit_mode {
+                                    msgs.push(Msg::CommitEdit(b.id));
+                                } else {
+                                    msgs.push(Msg::ToggleEditMode(b.id));
+                                }
+                            }
                         });
 
                         ui.separator();
 
-                        // Elm-style editing: render into a scratch draft
-                        // and emit `SetText` on change; the model is only
-                        // mutated later, in `update`.
+                        // Resize handle (bottom-right corner).
+                        let (resize_rect, resize_response) =
+                            ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::drag());
+                        ui.painter().rect_stroke(
+                            resize_rect,
+                            0.0,
+                            Stroke::new(1.0, Color32::from_gray(150)),
+                        );
+                        if resize_response.dragged() {
+                            interacted = true;
+                            let world_delta = resize_response.drag_delta() / camera.zoom;
+                            let new_size =
+                                Vec2::new(b.size.x + world_delta.x, b.size.y + world_delta.y);
+                            msgs.push(Msg::ResizeBox { id: b.id, new_size });
+                        }
+
+                        // Text edit area.
                         let mut draft = b.text.clone();
                         let edit = ui.add(
                             egui::TextEdit::multiline(&mut draft)
-                                .desired_width(220.0)
-                                .desired_rows(4)
-                                .hint_text("Type here..."),
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(if b.edit_mode { 10 } else { 4 })
+                                .hint_text(if b.edit_mode {
+                                    "Editing... (Ctrl+Enter to commit, Esc to cancel)"
+                                } else {
+                                    "Double-click or click ✎ to edit"
+                                }),
                         );
                         if draft != b.text {
                             msgs.push(Msg::SetText {
@@ -171,6 +242,18 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
                         if edit.has_focus() || edit.clicked() {
                             interacted = true;
                         }
+
+                        // Handle keyboard in edit mode.
+                        if b.edit_mode {
+                            ui.ctx().input(|i| {
+                                if i.modifiers.ctrl && i.key_pressed(Key::Enter) {
+                                    msgs.push(Msg::CommitEdit(b.id));
+                                }
+                                if i.key_pressed(Key::Escape) {
+                                    msgs.push(Msg::ToggleEditMode(b.id));
+                                }
+                            });
+                        }
                     });
             });
 
@@ -180,27 +263,21 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
     }
 }
 
-/// Dot grid in world space (dots at world multiples of the spacing, so the
-/// grid moves with the content when panning), plus axes and the `(0, 0)`
-/// marker out of the origin.
 fn draw_grid_and_origin(painter: &egui::Painter, rect: &Rect, camera: &Camera) {
     let origin = camera.origin_screen(rect.min);
-    let spacing = 24.0;
-
-    // World coordinate visible at the canvas's top-left corner.
-    let world_min = rect.min - origin;
-    let mut wx = (world_min.x / spacing).floor() * spacing;
-    while origin.x + wx < rect.max.x {
-        let mut wy = (world_min.y / spacing).floor() * spacing;
-        while origin.y + wy < rect.max.y {
+    let world_min = (rect.min - origin) / camera.zoom;
+    let mut wx = (world_min.x / 24.0).floor() * 24.0;
+    while origin.x + wx * camera.zoom < rect.max.x {
+        let mut wy = (world_min.y / 24.0).floor() * 24.0;
+        while origin.y + wy * camera.zoom < rect.max.y {
             painter.circle_filled(
-                Pos2::new(origin.x + wx, origin.y + wy),
-                1.0,
+                Pos2::new(origin.x + wx * camera.zoom, origin.y + wy * camera.zoom),
+                (1.0 * camera.zoom).max(0.5),
                 Color32::from_gray(70),
             );
-            wy += spacing;
+            wy += 24.0;
         }
-        wx += spacing;
+        wx += 24.0;
     }
 
     let axis = Stroke::new(1.0, Color32::from_gray(90));
@@ -208,13 +285,13 @@ fn draw_grid_and_origin(painter: &egui::Painter, rect: &Rect, camera: &Camera) {
     painter.line_segment([origin, Pos2::new(origin.x, rect.max.y)], axis);
 
     let accent = Color32::from_rgb(120, 180, 255);
-    painter.circle_filled(origin, 3.5, accent);
-    painter.circle_stroke(origin, 6.0, Stroke::new(1.0, accent));
+    painter.circle_filled(origin, 3.5 * camera.zoom, accent);
+    painter.circle_stroke(origin, 6.0 * camera.zoom, Stroke::new(1.0, accent));
     painter.text(
-        origin + Vec2::new(10.0, 10.0),
+        origin + Vec2::new(10.0, 10.0) * camera.zoom,
         Align2::LEFT_TOP,
         "(0, 0)",
-        FontId::proportional(11.0),
+        FontId::proportional(11.0 * camera.zoom),
         Color32::from_gray(170),
     );
 }
