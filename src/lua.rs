@@ -277,35 +277,6 @@ impl UserData for CanvasManifest {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::Vec2;
-
-    #[test]
-    fn drag_message_moves_block_through_lua_snapshot() {
-        let engine = LuaStateEngine::new().unwrap();
-        let before = engine.snapshot().unwrap();
-        let original = before
-            .blocks
-            .iter()
-            .find(|block| block.id == 2)
-            .unwrap()
-            .pos;
-
-        engine
-            .apply_messages(&[Msg::DragBlock {
-                id: 2,
-                delta: Vec2::new(80.0, 40.0),
-            }])
-            .unwrap();
-
-        let after = engine.snapshot().unwrap();
-        let moved = after.blocks.iter().find(|block| block.id == 2).unwrap().pos;
-        assert_eq!(moved, original + Vec2::new(80.0, 40.0));
-    }
-}
-
 fn serialize_block_entry(lua: &Lua, entry: &BlockEntry) -> LuaResult<Value> {
     let table = lua.create_table()?;
     table.set("uuid", entry.uuid.to_string())?;
@@ -368,3 +339,32 @@ fn deserialize_block_entry(table: &Table) -> LuaResult<BlockEntry> {
 }
 
 impl UserData for Sha256Hash {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Vec2;
+
+    #[test]
+    fn drag_message_moves_block_through_lua_snapshot() {
+        let engine = LuaStateEngine::new().unwrap();
+        let before = engine.snapshot().unwrap();
+        let original = before
+            .blocks
+            .iter()
+            .find(|block| block.id == 2)
+            .unwrap()
+            .pos;
+
+        engine
+            .apply_messages(&[Msg::DragBlock {
+                id: 2,
+                delta: Vec2::new(80.0, 40.0),
+            }])
+            .unwrap();
+
+        let after = engine.snapshot().unwrap();
+        let moved = after.blocks.iter().find(|block| block.id == 2).unwrap().pos;
+        assert_eq!(moved, original + Vec2::new(80.0, 40.0));
+    }
+}
