@@ -3,7 +3,7 @@ Restating the request with assumptions: You want the desktop application specifi
 
 * Desktop Shell and [[EguiRenderer]]
 1. [ ] Initialize the native desktop window with `eframe` and configure dynamic `pixels_per_point` scaling for HiDPI displays.
-2. [ ] Load proportional fonts (such as Inter or IBM Plex Sans) for UI controls and text blocks alongside a monospace font (such as JetBrains Mono) for Starlark code and tables into `egui::FontDefinitions`.
+2. [x] Load proportional fonts (such as Inter or IBM Plex Sans) for UI controls and text blocks alongside a monospace font (such as JetBrains Mono) for Starlark code and tables into `egui::FontDefinitions`.
 3. [ ] Implement the immediate-mode frame loop that forwards mouse, keyboard, and drag-and-drop events to the Lua application layer.
 4. [ ] Build custom `egui::Painter` routines for drawing block frames, selection borders, port sockets, and smooth cubic Bezier arrows.
 5. [ ] Add semantic level-of-detail rendering when `zoom < 0.45` so distant blocks render compact cards showing only title, type badge, role, and hash prefix.
@@ -21,26 +21,26 @@ Restating the request with assumptions: You want the desktop application specifi
 
 * RFC 8785 [[CanonicalJson]] and Identity Generator
 1. [ ] Implement UUIDv7 generation in Rust to assign time-ordered persistent `uuid` identifiers when new blocks are created on a canvas.
-2. [ ] Build a strict RFC 8785 canonical JSON serializer that sorts all object keys lexicographically and strips insignificant whitespace.
+2. [x] Build a strict RFC 8785 canonical JSON serializer that sorts all object keys lexicographically and strips insignificant whitespace.
 3. [x] Normalize floating-point numbers during canonicalization so `-0.0` converts to `0` and `NaN` or `Infinity` values fail validation cleanly.
-4. [ ] Implement SHA-256 digest computation over canonical JSON byte streams to produce deterministic `sha256` content identifiers.
-5. [ ] Define canonical payload schemas for `text`, `code`, and `table` blocks that exclude mutable spatial metadata (`x`, `y`, `width`, `height`, `hidden`).
+4. [x] Implement SHA-256 digest computation over canonical JSON byte streams to produce deterministic `sha256` content identifiers.
+5. [x] Define canonical payload schemas for `text`, `code`, and `table` blocks that exclude mutable spatial metadata (`x`, `y`, `width`, `height`, `hidden`).
 6. [ ] Write unit tests verifying that identically structured tables imported from differently formatted CSV or JSON inputs produce identical SHA-256 hashes.
 
 
 * Immutable [[ContentAddressedStorage]] Backend
-1. [ ] Create the sharded directory layout under `.objects/sha256/<first-2-chars>/<full-sha256>.json` inside each project workspace.
-2. [ ] Implement atomic write-once persistence using temporary files and rename operations, setting committed object files to read-only permissions.
-3. [ ] Include `schema_version`, `uuid`, `sha256`, `parent_sha256`, `kind`, `created_at`, and `payload` fields in every stored JSON object.
+1. [x] Create the sharded directory layout under `.objects/sha256/<first-2-chars>/<full-sha256>.json` inside each project workspace.
+2. [x] Implement atomic write-once persistence using temporary files and rename operations, setting committed object files to read-only permissions.
+3. [x] Include `schema_version`, `uuid`, `sha256`, `parent_sha256`, `kind`, `created_at`, and `payload` fields in every stored JSON object.
 4. [ ] Build an in-memory LRU object cache in Rust keyed by `sha256` to avoid repeated disk reads during canvas rendering and execution.
 5. [ ] Implement `parent_sha256` chain traversal queries so the UI can reconstruct the complete revision lineage of any block.
-6. [ ] Add object deduplication checks prior to disk writes so identical commits or identical Starlark outputs reuse existing hash files.
+6. [x] Add object deduplication checks prior to disk writes so identical commits or identical Starlark outputs reuse existing hash files.
 
 
 * Human-Readable [[YamlManifest]] Serializer
-1. [ ] Define the `.canvas.yaml` schema storing `version`, `title`, `viewport` state, `blocks` entries, and `arrows` connections.
-2. [ ] Store `uuid`, `kind`, `role` (`have`, `want`, `derived`, `input`, `note`), `title`, `head_sha256`, `x`, `y`, `width`, `height`, and `hidden` per block entry.
-3. [ ] Store `id`, `from_uuid`, `to_uuid`, and `binding` variable names per arrow entry.
+1. [x] Define the `.canvas.yaml` schema storing `version`, `title`, `viewport` state, `blocks` entries, and `arrows` connections.
+2. [x] Store `uuid`, `kind`, `role` (`have`, `want`, `derived`, `input`, `note`), `title`, `head_sha256`, `x`, `y`, `width`, `height`, and `hidden` per block entry.
+3. [x] Store `id`, `from_uuid`, `to_uuid`, and `binding` variable names per arrow entry.
 4. [ ] Implement debounced atomic saving of `.canvas.yaml` whenever a user moves, resizes, hides, wires, or commits a block.
 5. [ ] Add schema validation and helpful line-number diagnostics when loading `.canvas.yaml` files edited manually by users in external text editors.
 6. [ ] Support workspace export helpers that write snapshot CSV or JSON files into an optional `exports/` folder for external tools.
@@ -77,7 +77,7 @@ Restating the request with assumptions: You want the desktop application specifi
 1. [ ] Render input and output anchor ports on block edges and support interactive click-and-drag arrow creation between ports.
 2. [x] Enforce connection typing rules allowing `table -> code` data inputs, `code -> table` data outputs, and `text -> any` annotation links.
 3. [ ] Run a depth-first reachability check in Lua before finalizing any arrow so cyclic dependencies are blocked with a visual warning.
-4. [x] Auto-generate sanitized Starlark parameter identifiers for new `table -> code` arrows from the source table title and allow inline renaming of `binding` labels.
+4. [ ] Auto-generate sanitized Starlark parameter identifiers for new `table -> code` arrows from the source table title and allow inline renaming of `binding` labels.
 5. [x] Support multi-output routing from a single `code` block to multiple `derived` table blocks using named output keys.
 6. [ ] Highlight upstream and downstream dependency chains when hovering or selecting a block or arrow.
 
@@ -85,7 +85,7 @@ Restating the request with assumptions: You want the desktop application specifi
 * Hermetic [[StarlarkRuntime]] Execution Worker
 1. [x] Embed `starlark-rust` with filesystem, network, clock, and randomness globals stripped to guarantee pure deterministic evaluation.
 2. [x] Spawn a background Rust worker thread pool communicating via channels so Starlark evaluation never blocks UI rendering frames.
-3. [ ] Expose connected upstream tables as a read-only `inputs` struct inside `def transform(inputs):` with `.columns`, `.rows`, and `.row_count()` accessors.
+3. [x] Expose connected upstream tables as a read-only `inputs` struct inside `def transform(inputs):` with `.columns`, `.rows`, and `.row_count()` accessors.
 4. [ ] Implement built-in functional table helpers in Rust (`filter`, `map`, `select`, `group_by`, `sort_by`, and `join`) callable from Starlark scripts.
 5. [x] Compute an execution cache key (`sha256(code_sha256 + sorted_input_bindings)`) to skip re-running unchanged transforms.
 6. [ ] Commit produced output tables to `.objects/sha256/` with `parent_sha256` pointing to the target output block's previous hash, and display structured tracebacks on evaluation errors.
@@ -94,7 +94,7 @@ Restating the request with assumptions: You want the desktop application specifi
 * Topological [[LinearView]] Layout Solver
 1. [ ] Add a top toolbar toggle switching smoothly between [[SpatialCanvas]] and [[LinearView]] over the exact same in-memory document state.
 2. [ ] Implement a longest-path topological rank solver in Lua that assigns `rank 0` to source input tables, intermediate ranks to dependent `code` blocks, and final ranks to output and `want` tables.
-3. [x] Group `text` annotation blocks directly adjacent to the blocks they document inside the vertical flow.
+3. [ ] Group `text` annotation blocks directly adjacent to the blocks they document inside the vertical flow.
 4. [ ] Render a responsive centered single-column layout where input tables appear at the top, Starlark code blocks sit in the middle, and output tables appear below.
 5. [ ] Draw faint low-contrast vertical Bezier lines (`1.5px` stroke at `20%` opacity) connecting output ports on upper cards to input ports on lower cards.
 6. [ ] Keep inline editing, `CommitGate` controls, and live execution active inside [[LinearView]] without altering saved spatial `(x, y)` coordinates.

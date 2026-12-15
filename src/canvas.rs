@@ -234,11 +234,17 @@ pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (resize_rect, resize_response) =
                                 ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::drag());
-                            ui.painter().rect_stroke(
-                                resize_rect,
-                                0.0,
-                                Stroke::new(1.0, Color32::from_gray(150)),
-                            );
+                            let grip = Color32::from_gray(150);
+                            for length in [8.0, 5.0, 2.0] {
+                                let bottom_right = resize_rect.max - Vec2::splat(2.0);
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(bottom_right.x - length, bottom_right.y),
+                                        Pos2::new(bottom_right.x, bottom_right.y - length),
+                                    ],
+                                    Stroke::new(1.0, grip),
+                                );
+                            }
                             if resize_response.dragged() {
                                 interacted = true;
                                 let screen_delta = ui.ctx().input(|input| input.pointer.delta());
