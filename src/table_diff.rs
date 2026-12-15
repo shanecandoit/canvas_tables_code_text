@@ -213,6 +213,9 @@ mod tests {
             verify_table_contract(&table, &table).unwrap(),
             ContractResult::Verified { .. }
         ));
+        if let ContractResult::Verified { hash } = verify_table_contract(&table, &table).unwrap() {
+            assert!(verify_hashes(&hash, &hash));
+        }
     }
 
     #[test]
@@ -244,5 +247,17 @@ mod tests {
         assert!(diff.row_count_mismatch());
         assert_eq!(diff.cell_differences.len(), 1);
         assert_eq!(diff.cell_differences[0].row, 1);
+    }
+
+    #[test]
+    fn schema_type_changes_are_reported() {
+        let diff = diff_tables(
+            &[column("qty", TableType::Int)],
+            &[vec![TableCell::Int(4)]],
+            &[column("qty", TableType::Float)],
+            &[vec![TableCell::Float(4.0)]],
+        );
+        assert_eq!(diff.type_mismatches.len(), 1);
+        assert!(!diff.is_empty());
     }
 }

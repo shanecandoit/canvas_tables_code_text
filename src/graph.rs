@@ -390,6 +390,24 @@ mod tests {
     }
 
     #[test]
+    fn linear_layout_hides_hidden_nodes_and_groups_annotations() {
+        let input = block(BlockKind::Table, BlockRole::Have);
+        let code = block(BlockKind::Code, BlockRole::Transform);
+        let note = block(BlockKind::Text, BlockRole::Note);
+        let hidden = block(BlockKind::Table, BlockRole::Input);
+        let (a, b, n, h) = (input.uuid, code.uuid, note.uuid, hidden.uuid);
+        let mut manifest = CanvasManifest::new("graph".into());
+        manifest.blocks.extend([input, code, note, hidden]);
+        manifest.block_mut(&h).unwrap().hidden = true;
+        connect(&mut manifest, a, b, "orders").unwrap();
+        connect(&mut manifest, n, b, "annotation").unwrap();
+
+        let layout = linear_layout(&manifest).unwrap();
+        assert!(!layout.ranks.contains_key(&h));
+        assert_eq!(layout.ranks[&n], layout.ranks[&b]);
+    }
+
+    #[test]
     fn binding_names_are_safe_identifiers() {
         assert_eq!(
             sanitize_binding("2025 Orders (Raw)"),

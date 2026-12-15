@@ -243,6 +243,16 @@ mod tests {
     }
 
     #[test]
+    fn test_canonical_json_sorts_keys_by_utf16_code_units() {
+        let value = serde_json::json!({"\u{e000}": 2, "𐀀": 1});
+        let bytes = to_canonical_json(&value).unwrap();
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            "{\"𐀀\":1,\"\u{e000}\":2}"
+        );
+    }
+
+    #[test]
     fn test_canonical_json_float_normalization() {
         let pos_zero = serde_json::json!(0.0);
         let neg_zero = serde_json::json!(-0.0);
