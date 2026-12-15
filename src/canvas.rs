@@ -141,6 +141,7 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
                         );
                         ui.set_width(content_size.x);
                         ui.set_height(content_size.y);
+                        let content_rect = Rect::from_min_size(ui.max_rect().min, content_size);
 
                         // Title bar with drag handle and block type.
                         ui.horizontal(|ui| {
@@ -217,30 +218,36 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
                             });
                         }
 
-                        // Resize handle at the lower-right corner.
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let (resize_rect, resize_response) =
-                                ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::drag());
-                            let grip = Color32::from_gray(150);
-                            for length in [8.0, 5.0, 2.0] {
-                                let bottom_right = resize_rect.max - Vec2::splat(2.0);
-                                ui.painter().line_segment(
-                                    [
-                                        Pos2::new(bottom_right.x - length, bottom_right.y),
-                                        Pos2::new(bottom_right.x, bottom_right.y - length),
-                                    ],
-                                    Stroke::new(1.0, grip),
-                                );
-                            }
-                            if resize_response.dragged() {
-                                interacted = true;
-                                let screen_delta = ui.ctx().input(|input| input.pointer.delta());
-                                let world_delta = screen_delta / camera.zoom;
-                                let new_size =
-                                    Vec2::new(b.size.x + world_delta.x, b.size.y + world_delta.y);
-                                msgs.push(Msg::ResizeBlock { id: b.id, new_size });
-                            }
-                        });
+                        // Overlay the resize target at the fixed lower-right
+                        // corner so its position does not depend on content height.
+                        let resize_rect = Rect::from_min_size(
+                            content_rect.max - Vec2::splat(16.0),
+                            Vec2::splat(16.0),
+                        );
+                        let resize_response = ui.interact(
+                            resize_rect,
+                            egui::Id::new(("block-resize", b.id)),
+                            Sense::drag(),
+                        );
+                        let grip = Color32::from_gray(150);
+                        for length in [8.0, 5.0, 2.0] {
+                            let bottom_right = resize_rect.max - Vec2::splat(3.0);
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(bottom_right.x - length, bottom_right.y),
+                                    Pos2::new(bottom_right.x, bottom_right.y - length),
+                                ],
+                                Stroke::new(1.0, grip),
+                            );
+                        }
+                        if resize_response.dragged() {
+                            interacted = true;
+                            let screen_delta = ui.ctx().input(|input| input.pointer.delta());
+                            let world_delta = screen_delta / camera.zoom;
+                            let new_size =
+                                Vec2::new(b.size.x + world_delta.x, b.size.y + world_delta.y);
+                            msgs.push(Msg::ResizeBlock { id: b.id, new_size });
+                        }
 
                         // Handle keyboard in edit mode.
                         if b.edit_mode {
