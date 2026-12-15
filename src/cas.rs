@@ -32,7 +32,7 @@ pub struct CasObject {
     pub created_at: String, // RFC 3339
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 #[repr(C)]
 pub enum BlockKind {

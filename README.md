@@ -13,15 +13,16 @@ Other Makefile targets: `make build`, `make check`, `make clippy`,
 
 ## Controls
 
-- **Move:** drag a box by its title bar (six-dot grip `⠿`)
-- **Resize:** drag the bottom-right corner handle
-- **Edit:** click the `✎` button or double-click to enter Edit mode;
-  `Ctrl+Enter` to commit, `Esc` to cancel
-- **Hide:** click the `×` button to delete, or use Lua API for hiding
-- **Pan (Excalidraw-style):** middle-mouse drag, `Space` + left-drag
-  (cursor becomes a hand; box drags are suppressed while panning), or
-  mouse-wheel / trackpad scroll over the canvas
-- **Zoom:** mouse-wheel / trackpad pinch over the canvas (centered on cursor)
+- **Add blocks:** use `+ Text`, `+ Code`, or `+ Table` in the toolbar
+- **Move:** drag a block by its title bar; blocks can cross the origin
+- **Move the canvas:** drag the blue `(0, 0)` origin handle, middle-drag,
+  `Space` + left-drag, or scroll over the canvas
+- **Find off-screen blocks:** faint arrows at the canvas edge point toward
+  blocks outside the current view
+- **Zoom:** `Ctrl` + mouse-wheel or trackpad pinch, centered on the pointer
+- **Resize:** drag the diagonal grip at a block's bottom-right corner
+- **Edit:** click the `✎` button; `Ctrl+Enter` commits and `Esc` discards
+- **Edit tables:** use `+ row` and `+ column` while editing a table block
 - **Screenshot:** click **Screenshot** in the toolbar; PNG files are saved to
   `screenshots/` relative to the directory where the app was launched
 
@@ -29,9 +30,9 @@ Other Makefile targets: `make build`, `make check`, `make clippy`,
 
 Elm-style split, factored into four layers:
 
-- `src/app.rs` — **App shell + Elm core.** Owns `Model` (boxes, camera,
-  Lua VM), defines `Msg` (`AddBox`, `DeleteBox`, `SetText`, `DragBox`,
-  `ResizeBox`, `SetHidden`, `ToggleEditMode`, `CommitEdit`,
+- `src/app.rs` — **App shell + Elm core.** Owns `Model` (typed blocks,
+  camera, Lua VM), defines `Msg` (`AddBlock`, `DeleteBlock`, `SetDraft`,
+  `DragBlock`, `ResizeBlock`, `BeginEdit`, `CommitEdit`, `DiscardEdit`,
   `BringToFront`, `PanBy`, `Zoom`), and is the only place state changes,
   in `Model::update`. The `eframe::App` impl is just glue: render view →
   collect msgs → apply each.
@@ -56,15 +57,14 @@ Elm-style split, factored into four layers:
 - `src/lib.rs` — public core-library modules for pipeline integrations.
 - `src/main.rs` — entry point only (module declarations + `run_native`).
 
-## Origin rule
+## Canvas coordinates
 
-Boxes live in world coordinates: the `(0, 0)` origin is a world point,
-and everything stays beneath and to the right of it. The dot grid is
-anchored in world space, so it moves with the content when panning.
-Dragging a box above/left of the origin pins that box at the origin edge
-and pushes every other box down/right by the overflow, so no box ever
-crosses `(0, 0)`. Panning only moves the camera offset — it never moves
-box data, so panned-away boxes are still at their world positions.
+Blocks live at unbounded world coordinates and may cross `(0, 0)`. Dragging
+the origin handle pans the camera, moving every block together on screen
+without changing its world position. Blocks outside the viewport remain on
+the canvas; faint edge arrows point toward them. Zoom is centered on the
+pointer so users can inspect distant parts of the canvas without losing
+their place.
 
 ## Persistence
 

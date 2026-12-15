@@ -62,6 +62,7 @@ Restating the request with assumptions: You want the desktop application specifi
 4. [ ] Highlight blocks in `Edit` mode with a distinct border accent and display explicit `Commit` (`Ctrl+Enter`) and `Discard` (`Esc`) action buttons.
 5. [ ] Wire the commit action to send `draft_buffer` and `current_head_sha256` to Rust, persist the new immutable object with `parent_sha256` linked, update `head_sha256`, and exit `Edit` mode.
 6. [ ] Implement revision checkout from the block history menu so users can inspect older `parent_sha256` snapshots or branch a new edit from any historical state.
+7. [x] Add toolbar actions for creating typed `text`, `code`, and `table` blocks.
 
 
 * Interactive [[SpatialCanvas]] Controller
@@ -71,6 +72,7 @@ Restating the request with assumptions: You want the desktop application specifi
 4. [ ] Implement 8-handle bounding-box resizing with minimum width and height constraints tailored to `text`, `code`, and `table` blocks.
 5. [ ] Implement block hiding (`hidden: true`) with a collapsible sidebar drawer listing hidden blocks for one-click restoration.
 6. [ ] Render subtle stub indicators on visible blocks when an incoming or outgoing arrow connects to a hidden neighbor.
+7. [x] Let users drag the coordinate origin to pan the canvas, move blocks across the origin, and track off-screen blocks with faint edge arrows.
 
 
 * Directed Graph and Arrow Wiring Engine

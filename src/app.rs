@@ -9,29 +9,63 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::canvas::Camera;
+use crate::cas::BlockKind;
 use crate::lua;
 use crate::view;
 
-/// One text box in world (canvas) coordinates.
+/// A table stored as editable strings for the initial canvas editor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableData {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// Editable content carried by a canvas block.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BlockContent {
+    Text(String),
+    Code(String),
+    Table(TableData),
+}
+
+impl BlockContent {
+    fn blank(kind: &BlockKind) -> Self {
+        match kind {
+            BlockKind::Text => Self::Text(String::new()),
+            BlockKind::Code => Self::Code(
+                "def transform(inputs):\n    return table(columns=[], rows=[])".to_owned(),
+            ),
+            BlockKind::Table => Self::Table(TableData {
+                columns: vec!["column_1".to_owned()],
+                rows: vec![vec![String::new()]],
+            }),
+        }
+    }
+}
+
+/// One typed block in world (canvas) coordinates.
 #[repr(C)]
-pub struct TextBox {
+pub struct CanvasBlock {
     pub id: u64,
-    /// Top-left corner in world space. Always `>= (0, 0)`: boxes live
-    /// beneath and to the right of the origin. See `Msg::DragBox`.
+    pub kind: BlockKind,
+    /// Top-left corner in unbounded world coordinates.
     pub pos: Pos2,
     pub size: Vec2,
     pub hidden: bool,
     pub edit_mode: bool,
-    pub text: String,
+    pub content: BlockContent,
+    pub draft: Option<BlockContent>,
 }
 
-impl Default for TextBox {
+impl Default for CanvasBlock {
     fn default() -> Self {
         Self {
             id: 0,
+            kind: BlockKind::Text,
             pos: Pos2::ZERO,
             size: Vec2::new(300.0, 200.0),
-            text: String::new(),
+            content: BlockContent::Text(String::new()),
+            draft: None,
             hidden: false,
             edit_mode: false,
         }
@@ -42,7 +76,7 @@ impl Default for TextBox {
 #[repr(C)]
 pub struct Model {
     pub next_id: u64,
-    pub boxes: Vec<TextBox>,
+    pub blocks: Vec<CanvasBlock>,
     pub camera: Camera,
     pub lua: Option<lua::Lua>,
 }
@@ -50,53 +84,94 @@ pub struct Model {
 /// Everything that can happen to the model. The view emits these;
 /// `update` is the only place that acts on them.
 pub enum Msg {
-    AddBox,
-    DeleteBox(u64),
-    SetText { id: u64, text: String },
-    DragBox { id: u64, delta: Vec2 },
-    ResizeBox { id: u64, new_size: Vec2 },
-    SetHidden { id: u64, hidden: bool },
-    ToggleEditMode(u64),
+    AddBlock(BlockKind),
+    DeleteBlock(u64),
+    SetDraft {
+        id: u64,
+        content: BlockContent,
+    },
+    DragBlock {
+        id: u64,
+        delta: Vec2,
+    },
+    ResizeBlock {
+        id: u64,
+        new_size: Vec2,
+    },
+    BeginEdit(u64),
     CommitEdit(u64),
+    DiscardEdit(u64),
     BringToFront(u64),
     PanBy(Vec2),
-    Zoom { factor: f32, center: Pos2 },
+    Zoom {
+        factor: f32,
+        center: Pos2,
+        canvas_min: Pos2,
+    },
     TakeScreenshot,
 }
 
 impl Default for Model {
     fn default() -> Self {
         let mut model = Self {
-            boxes: Vec::new(),
+            blocks: Vec::new(),
             next_id: 1,
             camera: Camera::default(),
             lua: None,
         };
-        model.add_box(
+        model.add_initial_block(
+            BlockKind::Text,
             Pos2::new(20.0, 40.0),
-            "Welcome!\n\n- Drag a box by its title bar to move it.\n- Click inside a box to edit its text.\n- Click a box to bring it to the front.\n- Everything stays beneath/right of the (0, 0) origin.\n  Drag a box past it and the others get pushed down/right.\n- Pan like Excalidraw: middle-drag, Space+drag, or scroll.\n- Scroll to zoom (centered on cursor).\n- Double-click a box to enter Edit mode; Ctrl+Enter to commit, Esc to discard.",
+            BlockContent::Text("Welcome!\n\n- Add Text, Code, or Table blocks from the toolbar.\n- Drag a title bar to move a block anywhere on the canvas.\n- Drag the blue origin handle to move the canvas.\n- Middle-drag, Space+drag, or scroll to pan.\n- Pinch or Ctrl+scroll to zoom around the pointer.\n- Use the pencil button to edit; Ctrl+Enter commits and Esc discards.".to_owned()),
         );
-        model.add_box(
+        model.add_initial_block(
+            BlockKind::Text,
             Pos2::new(300.0, 110.0),
-            "Drag me around.\n\nThis is a plain text box.\nAdd more with the button above.",
+            BlockContent::Text("Drag me around.\n\nThis is a plain text block.".to_owned()),
         );
-        model.add_box(
+        model.add_initial_block(
+            BlockKind::Table,
             Pos2::new(110.0, 290.0),
-            "HAVE example\nsku, qty, price\nA-100, 4, 12.50\nB-205, 2, 30.00",
+            BlockContent::Table(TableData {
+                columns: vec!["sku".into(), "qty".into(), "price".into()],
+                rows: vec![
+                    vec!["A-100".into(), "4".into(), "12.50".into()],
+                    vec!["B-205".into(), "2".into(), "30.00".into()],
+                ],
+            }),
         );
         model
     }
 }
 
 impl Model {
-    fn add_box(&mut self, pos: Pos2, text: &str) {
+    fn add_initial_block(&mut self, kind: BlockKind, pos: Pos2, content: BlockContent) {
         let id = self.next_id;
         self.next_id += 1;
-        self.boxes.push(TextBox {
+        self.blocks.push(CanvasBlock {
             id,
+            kind,
             pos,
-            size: Vec2::new(300.0, 200.0),
-            text: text.to_owned(),
+            size: Vec2::new(340.0, 220.0),
+            content,
+            draft: None,
+            hidden: false,
+            edit_mode: false,
+        });
+    }
+
+    fn add_block(&mut self, kind: BlockKind) {
+        let n = self.blocks.len() as f32;
+        let offset = (n % 8.0) * 28.0;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.blocks.push(CanvasBlock {
+            id,
+            kind: kind.clone(),
+            pos: Pos2::new(60.0 + offset, 60.0 + offset),
+            size: Vec2::new(340.0, 220.0),
+            content: BlockContent::blank(&kind),
+            draft: None,
             hidden: false,
             edit_mode: false,
         });
@@ -104,70 +179,65 @@ impl Model {
 
     pub fn update(&mut self, msg: Msg) {
         match msg {
-            Msg::AddBox => {
-                let n = self.boxes.len() as f32;
-                let offset = (n % 8.0) * 28.0;
-                self.add_box(
-                    Pos2::new(60.0 + offset, 60.0 + offset),
-                    "New text box\n\nEdit me...",
-                );
+            Msg::AddBlock(kind) => self.add_block(kind),
+            Msg::DeleteBlock(id) => {
+                self.blocks.retain(|block| block.id != id);
             }
-            Msg::DeleteBox(id) => {
-                self.boxes.retain(|b| b.id != id);
-            }
-            Msg::SetText { id, text } => {
-                if let Some(b) = self.boxes.iter_mut().find(|b| b.id == id) {
-                    b.text = text;
+            Msg::SetDraft { id, content } => {
+                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id)
+                    && block.edit_mode
+                {
+                    block.draft = Some(content);
                 }
             }
-            Msg::DragBox { id, delta } => {
-                let Some(i) = self.boxes.iter().position(|b| b.id == id) else {
+            Msg::DragBlock { id, delta } => {
+                let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) else {
                     return;
                 };
-                let desired = self.boxes[i].pos + delta;
-                let overflow = Vec2::new((-desired.x).max(0.0), (-desired.y).max(0.0));
-                self.boxes[i].pos = Pos2::new(desired.x.max(0.0), desired.y.max(0.0));
-                if overflow != Vec2::ZERO {
-                    for (j, other) in self.boxes.iter_mut().enumerate() {
-                        if j != i {
-                            other.pos += overflow;
-                        }
-                    }
+                block.pos += delta;
+            }
+            Msg::ResizeBlock { id, new_size } => {
+                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
+                    block.size = Vec2::new(new_size.x.max(100.0), new_size.y.max(100.0));
                 }
             }
-            Msg::ResizeBox { id, new_size } => {
-                if let Some(b) = self.boxes.iter_mut().find(|b| b.id == id) {
-                    b.size = Vec2::new(new_size.x.max(100.0), new_size.y.max(100.0));
-                }
-            }
-            Msg::SetHidden { id, hidden } => {
-                if let Some(b) = self.boxes.iter_mut().find(|b| b.id == id) {
-                    b.hidden = hidden;
-                }
-            }
-            Msg::ToggleEditMode(id) => {
-                if let Some(b) = self.boxes.iter_mut().find(|b| b.id == id) {
-                    b.edit_mode = !b.edit_mode;
+            Msg::BeginEdit(id) => {
+                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
+                    block.draft = Some(block.content.clone());
+                    block.edit_mode = true;
                 }
             }
             Msg::CommitEdit(id) => {
-                if let Some(b) = self.boxes.iter_mut().find(|b| b.id == id) {
-                    b.edit_mode = false;
+                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
+                    if let Some(draft) = block.draft.take() {
+                        block.content = draft;
+                    }
+                    block.edit_mode = false;
+                }
+            }
+            Msg::DiscardEdit(id) => {
+                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
+                    block.draft = None;
+                    block.edit_mode = false;
                 }
             }
             Msg::BringToFront(id) => {
-                if let Some(idx) = self.boxes.iter().position(|b| b.id == id)
-                    && idx + 1 != self.boxes.len()
+                if let Some(idx) = self.blocks.iter().position(|block| block.id == id)
+                    && idx + 1 != self.blocks.len()
                 {
-                    let b = self.boxes.remove(idx);
-                    self.boxes.push(b);
+                    let block = self.blocks.remove(idx);
+                    self.blocks.push(block);
                 }
             }
             Msg::PanBy(delta) => {
                 self.camera.pan_by(delta);
             }
-            Msg::Zoom { factor, center } => {
-                self.camera.zoom_by(factor, center, Pos2::ZERO); // canvas_min will be applied in canvas
+            Msg::Zoom {
+                factor,
+                center,
+                canvas_min,
+            } => {
+                self.camera.zoom_by(factor, center, canvas_min);
             }
             Msg::TakeScreenshot => {}
         }

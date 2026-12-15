@@ -9,7 +9,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Canvas Text Boxes",
+        "Canvas Blocks",
         options,
         Box::new(|cc| {
             cc.egui_ctx.set_fonts(fonts::definitions());

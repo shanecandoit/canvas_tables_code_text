@@ -4,17 +4,24 @@
 
 use crate::app::{Model, Msg};
 use crate::canvas;
+use crate::cas::BlockKind;
 
 pub fn render(ctx: &egui::Context, model: &Model, screenshot_status: &str, msgs: &mut Vec<Msg>) {
     egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
         ui.horizontal(|ui| {
-            if ui.button("+ Add text box").clicked() {
-                msgs.push(Msg::AddBox);
+            if ui.button("+ Text").clicked() {
+                msgs.push(Msg::AddBlock(BlockKind::Text));
+            }
+            if ui.button("+ Code").clicked() {
+                msgs.push(Msg::AddBlock(BlockKind::Code));
+            }
+            if ui.button("+ Table").clicked() {
+                msgs.push(Msg::AddBlock(BlockKind::Table));
             }
             ui.separator();
-            ui.label("Drag a box's title bar to move it. Pan: middle-drag, Space+drag, or scroll.");
+            ui.label("Drag blocks or the origin · Pan: middle/Space drag or scroll · Zoom: Ctrl+scroll/pinch");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(format!("{} box(es)", model.boxes.len()));
+                ui.label(format!("{} blocks", model.blocks.len()));
                 if ui.button("Screenshot").clicked() {
                     msgs.push(Msg::TakeScreenshot);
                 }
