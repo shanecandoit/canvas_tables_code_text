@@ -5,16 +5,14 @@
 
 pub use mlua::Lua;
 
+use crate::app::{BlockContent, LuaDocument, Msg, RenderSnapshot};
+use crate::canonical::Sha256Hash;
+use crate::cas::{BlockKind, BlockPayload, Cas, CasObject};
+use crate::manifest::{BlockEntry, BlockRole, CanvasManifest};
 use mlua::{
     Error as LuaError, Function, LuaSerdeExt, Result as LuaResult, Table, UserData,
     UserDataMethods, Value,
 };
-use serde_json::{Value as JsonValue, json};
-
-use crate::app::{LuaDocument, Msg, RenderSnapshot};
-use crate::canonical::Sha256Hash;
-use crate::cas::{BlockKind, BlockPayload, Cas, CasObject};
-use crate::manifest::{BlockEntry, BlockRole, CanvasManifest};
 
 /// Embedded Lua reducer. It is the single owner of mutable document state;
 /// Rust keeps only the latest projection needed by egui for rendering.
@@ -41,16 +39,16 @@ impl LuaStateEngine {
 
     /// Apply a whole frame's messages in order through the Lua reducer.
     pub fn apply_messages(&self, messages: &[Msg]) -> LuaResult<()> {
-        let messages = messages
-            .iter()
-            .map(message_value)
-            .collect::<LuaResult<Vec<_>>>()?;
         if messages.is_empty() {
             return Ok(());
         }
-        let messages = self.lua.to_value(&messages)?;
+
+        let lua_messages = self.lua.create_table()?;
+        for (index, message) in messages.iter().enumerate() {
+            lua_messages.set(index + 1, message_value(&self.lua, message)?)?;
+        }
         let apply: Function = self.lua.globals().get("apply_messages")?;
-        apply.call::<()>(messages)
+        apply.call::<()>(lua_messages)
     }
 
     /// Return a read-only projection for the Rust renderer.
@@ -62,50 +60,112 @@ impl LuaStateEngine {
     }
 }
 
-fn message_value(message: &Msg) -> LuaResult<JsonValue> {
-    Ok(match message {
-        Msg::AddBlock(kind) => json!({"type": "add_block", "kind": kind}),
-        Msg::DeleteBlock(id) => json!({"type": "delete_block", "id": id}),
-        Msg::SetDraft { id, content } => json!({
-            "type": "set_draft",
-            "id": id,
-            "content": serde_json::to_value(content).map_err(LuaError::external)?
-        }),
-        Msg::DragBlock { id, delta } => json!({
-            "type": "move_block",
-            "id": id,
-            "dx": delta.x,
-            "dy": delta.y
-        }),
-        Msg::ResizeBlock { id, new_size } => json!({
-            "type": "resize_block",
-            "id": id,
-            "width": new_size.x,
-            "height": new_size.y
-        }),
-        Msg::BeginEdit(id) => json!({"type": "begin_edit", "id": id}),
-        Msg::CommitEdit(id) => json!({"type": "commit_edit", "id": id}),
-        Msg::DiscardEdit(id) => json!({"type": "discard_edit", "id": id}),
-        Msg::BringToFront(id) => json!({"type": "bring_to_front", "id": id}),
-        Msg::PanBy(delta) => json!({
-            "type": "pan_by",
-            "dx": delta.x,
-            "dy": delta.y
-        }),
+fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
+    let table = lua.create_table()?;
+    match message {
+        Msg::AddBlock(kind) => {
+            table.set("type", "add_block")?;
+            table.set("kind", block_kind_name(*kind))?;
+        }
+        Msg::DeleteBlock(id) => {
+            table.set("type", "delete_block")?;
+            table.set("id", *id)?;
+        }
+        Msg::SetDraft { id, content } => {
+            table.set("type", "set_draft")?;
+            table.set("id", *id)?;
+            table.set("content", content_value(lua, content)?)?;
+        }
+        Msg::DragBlock { id, delta } => {
+            table.set("type", "move_block")?;
+            table.set("id", *id)?;
+            table.set("dx", delta.x)?;
+            table.set("dy", delta.y)?;
+        }
+        Msg::ResizeBlock { id, new_size } => {
+            table.set("type", "resize_block")?;
+            table.set("id", *id)?;
+            table.set("width", new_size.x)?;
+            table.set("height", new_size.y)?;
+        }
+        Msg::BeginEdit(id) => {
+            table.set("type", "begin_edit")?;
+            table.set("id", *id)?;
+        }
+        Msg::CommitEdit(id) => {
+            table.set("type", "commit_edit")?;
+            table.set("id", *id)?;
+        }
+        Msg::DiscardEdit(id) => {
+            table.set("type", "discard_edit")?;
+            table.set("id", *id)?;
+        }
+        Msg::BringToFront(id) => {
+            table.set("type", "bring_to_front")?;
+            table.set("id", *id)?;
+        }
+        Msg::PanBy(delta) => {
+            table.set("type", "pan_by")?;
+            table.set("dx", delta.x)?;
+            table.set("dy", delta.y)?;
+        }
         Msg::Zoom {
             factor,
             center,
             canvas_min,
-        } => json!({
-            "type": "zoom",
-            "factor": factor,
-            "center_x": center.x,
-            "center_y": center.y,
-            "canvas_min_x": canvas_min.x,
-            "canvas_min_y": canvas_min.y
-        }),
-        Msg::TakeScreenshot => json!({"type": "noop"}),
-    })
+        } => {
+            table.set("type", "zoom")?;
+            table.set("factor", *factor)?;
+            table.set("center_x", center.x)?;
+            table.set("center_y", center.y)?;
+            table.set("canvas_min_x", canvas_min.x)?;
+            table.set("canvas_min_y", canvas_min.y)?;
+        }
+        Msg::TakeScreenshot => table.set("type", "noop")?,
+    }
+    Ok(table)
+}
+
+fn block_kind_name(kind: BlockKind) -> &'static str {
+    match kind {
+        BlockKind::Text => "text",
+        BlockKind::Code => "code",
+        BlockKind::Table => "table",
+    }
+}
+
+fn content_value(lua: &Lua, content: &BlockContent) -> LuaResult<Table> {
+    let table = lua.create_table()?;
+    match content {
+        BlockContent::Text(value) => {
+            table.set("kind", "text")?;
+            table.set("value", value.as_str())?;
+        }
+        BlockContent::Code(value) => {
+            table.set("kind", "code")?;
+            table.set("value", value.as_str())?;
+        }
+        BlockContent::Table(data) => {
+            table.set("kind", "table")?;
+            let value = lua.create_table()?;
+            let columns = lua.create_table()?;
+            for (index, column) in data.columns.iter().enumerate() {
+                columns.set(index + 1, column.as_str())?;
+            }
+            let rows = lua.create_table()?;
+            for (row_index, row) in data.rows.iter().enumerate() {
+                let lua_row = lua.create_table()?;
+                for (column_index, cell) in row.iter().enumerate() {
+                    lua_row.set(column_index + 1, cell.as_str())?;
+                }
+                rows.set(row_index + 1, lua_row)?;
+            }
+            value.set("columns", columns)?;
+            value.set("rows", rows)?;
+            table.set("value", value)?;
+        }
+    }
+    Ok(table)
 }
 
 /// The embedded Lua application script.
@@ -395,6 +455,35 @@ impl UserData for CanvasManifest {
             *this = loaded;
             Ok(())
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Vec2;
+
+    #[test]
+    fn drag_message_moves_block_through_lua_snapshot() {
+        let engine = LuaStateEngine::new().unwrap();
+        let before = engine.snapshot().unwrap();
+        let original = before
+            .blocks
+            .iter()
+            .find(|block| block.id == 2)
+            .unwrap()
+            .pos;
+
+        engine
+            .apply_messages(&[Msg::DragBlock {
+                id: 2,
+                delta: Vec2::new(80.0, 40.0),
+            }])
+            .unwrap();
+
+        let after = engine.snapshot().unwrap();
+        let moved = after.blocks.iter().find(|block| block.id == 2).unwrap().pos;
+        assert_eq!(moved, original + Vec2::new(80.0, 40.0));
     }
 }
 
