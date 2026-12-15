@@ -1,50 +1,35 @@
-//! Elm core: `Model`, `Msg`, and `update`, plus the thin `eframe` shell.
+//! Rust view snapshot and `Msg` definitions, plus the thin `eframe` shell.
 //!
-//! The view (see `crate::view` / `crate::canvas`) only *describes* the UI
-//! and emits `Msg` values; every state change goes through
-//! [`Model::update`]. Nothing mutates the model during rendering.
+//! The view emits `Msg` values. Lua applies them to the authoritative
+//! document; Rust converts that document to a read-only render snapshot.
 
 use egui::{Pos2, Vec2};
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::canvas::Camera;
 use crate::cas::BlockKind;
-use crate::lua;
+use crate::lua::LuaStateEngine;
 use crate::view;
 
 /// A table stored as editable strings for the initial canvas editor.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableData {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
 }
 
 /// Editable content carried by a canvas block.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum BlockContent {
     Text(String),
     Code(String),
     Table(TableData),
 }
 
-impl BlockContent {
-    fn blank(kind: &BlockKind) -> Self {
-        match kind {
-            BlockKind::Text => Self::Text(String::new()),
-            BlockKind::Code => Self::Code(
-                "def transform(inputs):\n    return table(columns=[], rows=[])".to_owned(),
-            ),
-            BlockKind::Table => Self::Table(TableData {
-                columns: vec!["column_1".to_owned()],
-                rows: vec![vec![String::new()]],
-            }),
-        }
-    }
-}
-
 /// One typed block in world (canvas) coordinates.
-#[repr(C)]
 pub struct CanvasBlock {
     pub id: u64,
     pub kind: BlockKind,
@@ -57,32 +42,43 @@ pub struct CanvasBlock {
     pub draft: Option<BlockContent>,
 }
 
-impl Default for CanvasBlock {
-    fn default() -> Self {
-        Self {
-            id: 0,
-            kind: BlockKind::Text,
-            pos: Pos2::ZERO,
-            size: Vec2::new(300.0, 200.0),
-            content: BlockContent::Text(String::new()),
-            draft: None,
-            hidden: false,
-            edit_mode: false,
-        }
-    }
-}
-
-/// The whole application state. This is the Elm "model".
-#[repr(C)]
-pub struct Model {
-    pub next_id: u64,
+/// Read-only Rust projection of the Lua-owned document for rendering.
+pub struct RenderSnapshot {
     pub blocks: Vec<CanvasBlock>,
     pub camera: Camera,
-    pub lua: Option<lua::Lua>,
 }
 
-/// Everything that can happen to the model. The view emits these;
-/// `update` is the only place that acts on them.
+/// Serde-safe document state owned by Lua. Screen geometry stays in Rust;
+/// these scalar coordinates are the bridge between the reducer and egui.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct LuaDocument {
+    pub blocks: Vec<LuaBlock>,
+    pub camera: LuaCamera,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct LuaBlock {
+    pub id: u64,
+    pub kind: BlockKind,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub hidden: bool,
+    pub edit_mode: bool,
+    pub content: BlockContent,
+    #[serde(default)]
+    pub draft: Option<BlockContent>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct LuaCamera {
+    pub zoom: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+}
+
+/// UI events that the Lua reducer applies to its document model.
 pub enum Msg {
     AddBlock(BlockKind),
     DeleteBlock(u64),
@@ -111,161 +107,69 @@ pub enum Msg {
     TakeScreenshot,
 }
 
-impl Default for Model {
-    fn default() -> Self {
-        let mut model = Self {
-            blocks: Vec::new(),
-            next_id: 1,
-            camera: Camera::default(),
-            lua: None,
-        };
-        model.add_initial_block(
-            BlockKind::Text,
-            Pos2::new(20.0, 40.0),
-            BlockContent::Text("Welcome!\n\n- Add Text, Code, or Table blocks from the toolbar.\n- Drag a title bar to move a block anywhere on the canvas.\n- Drag the blue origin handle to move the canvas.\n- Middle-drag, Space+drag, or scroll to pan.\n- Pinch or Ctrl+scroll to zoom around the pointer.\n- Use the pencil button to edit; Ctrl+Enter commits and Esc discards.".to_owned()),
-        );
-        model.add_initial_block(
-            BlockKind::Text,
-            Pos2::new(300.0, 110.0),
-            BlockContent::Text("Drag me around.\n\nThis is a plain text block.".to_owned()),
-        );
-        model.add_initial_block(
-            BlockKind::Table,
-            Pos2::new(110.0, 290.0),
-            BlockContent::Table(TableData {
-                columns: vec!["sku".into(), "qty".into(), "price".into()],
-                rows: vec![
-                    vec!["A-100".into(), "4".into(), "12.50".into()],
-                    vec!["B-205".into(), "2".into(), "30.00".into()],
-                ],
-            }),
-        );
-        model
-    }
-}
-
-impl Model {
-    fn add_initial_block(&mut self, kind: BlockKind, pos: Pos2, content: BlockContent) {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.blocks.push(CanvasBlock {
-            id,
-            kind,
-            pos,
-            size: Vec2::new(340.0, 220.0),
-            content,
-            draft: None,
-            hidden: false,
-            edit_mode: false,
-        });
-    }
-
-    fn add_block(&mut self, kind: BlockKind) {
-        let n = self.blocks.len() as f32;
-        let offset = (n % 8.0) * 28.0;
-        let id = self.next_id;
-        self.next_id += 1;
-        self.blocks.push(CanvasBlock {
-            id,
-            kind: kind.clone(),
-            pos: Pos2::new(60.0 + offset, 60.0 + offset),
-            size: Vec2::new(340.0, 220.0),
-            content: BlockContent::blank(&kind),
-            draft: None,
-            hidden: false,
-            edit_mode: false,
-        });
-    }
-
-    pub fn update(&mut self, msg: Msg) {
-        match msg {
-            Msg::AddBlock(kind) => self.add_block(kind),
-            Msg::DeleteBlock(id) => {
-                self.blocks.retain(|block| block.id != id);
-            }
-            Msg::SetDraft { id, content } => {
-                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id)
-                    && block.edit_mode
-                {
-                    block.draft = Some(content);
-                }
-            }
-            Msg::DragBlock { id, delta } => {
-                let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) else {
-                    return;
-                };
-                block.pos += delta;
-            }
-            Msg::ResizeBlock { id, new_size } => {
-                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
-                    block.size = Vec2::new(new_size.x.max(100.0), new_size.y.max(100.0));
-                }
-            }
-            Msg::BeginEdit(id) => {
-                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
-                    block.draft = Some(block.content.clone());
-                    block.edit_mode = true;
-                }
-            }
-            Msg::CommitEdit(id) => {
-                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
-                    if let Some(draft) = block.draft.take() {
-                        block.content = draft;
-                    }
-                    block.edit_mode = false;
-                }
-            }
-            Msg::DiscardEdit(id) => {
-                if let Some(block) = self.blocks.iter_mut().find(|block| block.id == id) {
-                    block.draft = None;
-                    block.edit_mode = false;
-                }
-            }
-            Msg::BringToFront(id) => {
-                if let Some(idx) = self.blocks.iter().position(|block| block.id == id)
-                    && idx + 1 != self.blocks.len()
-                {
-                    let block = self.blocks.remove(idx);
-                    self.blocks.push(block);
-                }
-            }
-            Msg::PanBy(delta) => {
-                self.camera.pan_by(delta);
-            }
-            Msg::Zoom {
-                factor,
-                center,
-                canvas_min,
-            } => {
-                self.camera.zoom_by(factor, center, canvas_min);
-            }
-            Msg::TakeScreenshot => {}
+impl RenderSnapshot {
+    pub(crate) fn from_lua_document(document: LuaDocument) -> Self {
+        Self {
+            blocks: document
+                .blocks
+                .into_iter()
+                .map(|block| CanvasBlock {
+                    id: block.id,
+                    kind: block.kind,
+                    pos: Pos2::new(block.x, block.y),
+                    size: Vec2::new(block.width, block.height),
+                    hidden: block.hidden,
+                    edit_mode: block.edit_mode,
+                    content: block.content,
+                    draft: block.draft,
+                })
+                .collect(),
+            camera: Camera {
+                zoom: document.camera.zoom,
+                offset: Vec2::new(document.camera.offset_x, document.camera.offset_y),
+            },
         }
     }
-
-    pub fn init_lua(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        self.lua = Some(lua::init_lua(self)?);
-        Ok(())
-    }
 }
 
-#[derive(Default)]
-#[repr(C)]
 pub struct App {
-    model: Model,
-    screenshot_status: String,
+    snapshot: RenderSnapshot,
+    lua: LuaStateEngine,
+    status_message: String,
+}
+
+impl App {
+    pub fn new() -> Result<Self, mlua::Error> {
+        let lua = LuaStateEngine::new()?;
+        let snapshot = lua.snapshot()?;
+        Ok(Self {
+            snapshot,
+            lua,
+            status_message: String::new(),
+        })
+    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut msgs = Vec::new();
-        view::render(ctx, &self.model, &self.screenshot_status, &mut msgs);
+        view::render(ctx, &self.snapshot, &self.status_message, &mut msgs);
+        let mut state_msgs = Vec::new();
         for msg in msgs {
             if matches!(msg, Msg::TakeScreenshot) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
             } else {
-                self.model.update(msg);
+                state_msgs.push(msg);
             }
+        }
+        if let Err(error) = self.lua.apply_messages(&state_msgs) {
+            self.status_message = format!("Lua state error: {error}");
+        } else if !state_msgs.is_empty() && self.status_message.starts_with("Lua state error:") {
+            self.status_message.clear();
+        }
+        match self.lua.snapshot() {
+            Ok(snapshot) => self.snapshot = snapshot,
+            Err(error) => self.status_message = format!("Lua snapshot error: {error}"),
         }
 
         let screenshots = ctx.input(|input| {
@@ -282,10 +186,10 @@ impl eframe::App for App {
         for screenshot in screenshots {
             match save_screenshot(screenshot.as_ref()) {
                 Ok(path) => {
-                    self.screenshot_status = format!("Saved {}", path.display());
+                    self.status_message = format!("Saved {}", path.display());
                 }
                 Err(error) => {
-                    self.screenshot_status = format!("Screenshot failed: {error}");
+                    self.status_message = format!("Screenshot failed: {error}");
                 }
             }
         }

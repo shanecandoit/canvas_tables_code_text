@@ -5,212 +5,291 @@
 
 pub use mlua::Lua;
 
-use mlua::{Error as LuaError, Result as LuaResult, Table, UserData, UserDataMethods, Value};
+use mlua::{
+    Error as LuaError, Function, LuaSerdeExt, Result as LuaResult, Table, UserData,
+    UserDataMethods, Value,
+};
+use serde_json::{Value as JsonValue, json};
 
-use crate::app::Model;
+use crate::app::{LuaDocument, Msg, RenderSnapshot};
 use crate::canonical::Sha256Hash;
 use crate::cas::{BlockKind, BlockPayload, Cas, CasObject};
 use crate::manifest::{BlockEntry, BlockRole, CanvasManifest};
 
-/// Initialize the Lua VM and register the host API.
-pub fn init_lua(_model: &Model) -> LuaResult<Lua> {
-    let lua = Lua::new();
+/// Embedded Lua reducer. It is the single owner of mutable document state;
+/// Rust keeps only the latest projection needed by egui for rendering.
+pub struct LuaStateEngine {
+    lua: Lua,
+}
 
-    // Register the CAS as a global userdata.
-    let cas = Cas::new(".").map_err(LuaError::external)?;
-    lua.globals().set("cas", lua.create_userdata(cas)?)?;
+impl LuaStateEngine {
+    pub fn new() -> LuaResult<Self> {
+        let lua = Lua::new();
 
-    // Register the manifest as a global userdata.
-    let manifest = CanvasManifest::new("Untitled".to_string());
-    lua.globals()
-        .set("manifest", lua.create_userdata(manifest)?)?;
+        // Register Rust-owned effects and persistence services.
+        let cas = Cas::new(".").map_err(LuaError::external)?;
+        lua.globals().set("cas", lua.create_userdata(cas)?)?;
+        let manifest = CanvasManifest::new("Untitled".to_owned());
+        lua.globals()
+            .set("manifest", lua.create_userdata(manifest)?)?;
 
-    // Load the Lua application script (embedded as string).
-    lua.load(LUA_APP_SCRIPT).exec()?;
+        lua.load(LUA_APP_SCRIPT).exec()?;
+        let initialize: Function = lua.globals().get("initialize")?;
+        initialize.call::<()>(())?;
+        Ok(Self { lua })
+    }
 
-    Ok(lua)
+    /// Apply a whole frame's messages in order through the Lua reducer.
+    pub fn apply_messages(&self, messages: &[Msg]) -> LuaResult<()> {
+        let messages = messages
+            .iter()
+            .map(message_value)
+            .collect::<LuaResult<Vec<_>>>()?;
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let messages = self.lua.to_value(&messages)?;
+        let apply: Function = self.lua.globals().get("apply_messages")?;
+        apply.call::<()>(messages)
+    }
+
+    /// Return a read-only projection for the Rust renderer.
+    pub fn snapshot(&self) -> LuaResult<RenderSnapshot> {
+        let snapshot: Function = self.lua.globals().get("snapshot")?;
+        let value: Value = snapshot.call(())?;
+        let document: LuaDocument = self.lua.from_value(value)?;
+        Ok(RenderSnapshot::from_lua_document(document))
+    }
+}
+
+fn message_value(message: &Msg) -> LuaResult<JsonValue> {
+    Ok(match message {
+        Msg::AddBlock(kind) => json!({"type": "add_block", "kind": kind}),
+        Msg::DeleteBlock(id) => json!({"type": "delete_block", "id": id}),
+        Msg::SetDraft { id, content } => json!({
+            "type": "set_draft",
+            "id": id,
+            "content": serde_json::to_value(content).map_err(LuaError::external)?
+        }),
+        Msg::DragBlock { id, delta } => json!({
+            "type": "move_block",
+            "id": id,
+            "dx": delta.x,
+            "dy": delta.y
+        }),
+        Msg::ResizeBlock { id, new_size } => json!({
+            "type": "resize_block",
+            "id": id,
+            "width": new_size.x,
+            "height": new_size.y
+        }),
+        Msg::BeginEdit(id) => json!({"type": "begin_edit", "id": id}),
+        Msg::CommitEdit(id) => json!({"type": "commit_edit", "id": id}),
+        Msg::DiscardEdit(id) => json!({"type": "discard_edit", "id": id}),
+        Msg::BringToFront(id) => json!({"type": "bring_to_front", "id": id}),
+        Msg::PanBy(delta) => json!({
+            "type": "pan_by",
+            "dx": delta.x,
+            "dy": delta.y
+        }),
+        Msg::Zoom {
+            factor,
+            center,
+            canvas_min,
+        } => json!({
+            "type": "zoom",
+            "factor": factor,
+            "center_x": center.x,
+            "center_y": center.y,
+            "canvas_min_x": canvas_min.x,
+            "canvas_min_y": canvas_min.y
+        }),
+        Msg::TakeScreenshot => json!({"type": "noop"}),
+    })
 }
 
 /// The embedded Lua application script.
 const LUA_APP_SCRIPT: &str = r#"
--- Canvas application state machine in Lua
--- This replaces the Rust-side view logic for interactive state
+-- The single mutable document model lives here. Rust sends a frame's
+-- messages to apply_messages and reads a snapshot for egui rendering.
+local document
 
-local cas = cas
-local manifest = manifest
+function initialize()
+    document = {
+        next_id = 4,
+        camera = { zoom = 1, offset_x = 20, offset_y = 20 },
+        blocks = {
+            {
+                id = 1, kind = "text", x = 20, y = 40, width = 340, height = 220,
+                hidden = false, edit_mode = false,
+                content = { kind = "text", value = [=[Welcome!
 
--- Viewport state
-local viewport = { pan_x = 0, pan_y = 0, zoom = 1.0 }
-
--- Tool state
-local tool = "select"  -- select, pan, create_box, create_arrow
-local selection = {}
-local drag_state = nil
-
--- Read/Edit mode per block
-local edit_mode_blocks = {}
-
--- Command queue for batching
-local command_queue = {}
-
--- Undo/redo stacks
-local undo_stack = {}
-local redo_stack = {}
-
--- Helper: queue a command
-local function queue_command(cmd)
-    table.insert(command_queue, cmd)
-end
-
--- Helper: flush command queue
-local function flush_commands()
-    for _, cmd in ipairs(command_queue) do
-        if cmd.type == "add_block" then
-            manifest:add_block(cmd.entry)
-        elseif cmd.type == "remove_block" then
-            manifest:remove_block(cmd.uuid)
-        elseif cmd.type == "move_block" then
-            local b = manifest:get_block(cmd.uuid)
-            if b then
-                b.x = cmd.x
-                b.y = cmd.y
-            end
-        elseif cmd.type == "resize_block" then
-            local b = manifest:get_block(cmd.uuid)
-            if b then
-                b.width = cmd.width
-                b.height = cmd.height
-            end
-        elseif cmd.type == "set_hidden" then
-            local b = manifest:get_block(cmd.uuid)
-            if b then
-                b.hidden = cmd.hidden
-            end
-        elseif cmd.type == "set_text" then
-            -- Write new CAS object for text block
-            local obj = {
-                kind = "text",
-                body = cmd.text,
-                parent_sha256 = cmd.parent_sha256
+- Add Text, Code, or Table blocks from the toolbar.
+- Drag a title bar to move a block anywhere on the canvas.
+- Drag the blue origin handle to move the canvas.
+- Middle-drag, Space+drag, or scroll to pan.
+- Zoom is currently disabled.
+- Use the pencil button to edit; Ctrl+Enter commits and Esc discards.]=] }
+            },
+            {
+                id = 2, kind = "text", x = 300, y = 110, width = 340, height = 220,
+                hidden = false, edit_mode = false,
+                content = { kind = "text", value = "Drag me around.\n\nThis is a plain text block." }
+            },
+            {
+                id = 3, kind = "table", x = 110, y = 290, width = 340, height = 220,
+                hidden = false, edit_mode = false,
+                content = {
+                    kind = "table",
+                    value = {
+                        columns = { "sku", "qty", "price" },
+                        rows = {
+                            { "A-100", "4", "12.50" },
+                            { "B-205", "2", "30.00" }
+                        }
+                    }
+                }
             }
-            local hash = cas:write_object(obj)
-            local b = manifest:get_block(cmd.uuid)
-            if b then
-                b.head_sha256 = hash
-            end
-        elseif cmd.type == "pan" then
-            viewport.pan_x = viewport.pan_x + cmd.dx
-            viewport.pan_y = viewport.pan_y + cmd.dy
-        elseif cmd.type == "zoom" then
-            viewport.zoom = viewport.zoom * cmd.factor
-        end
-    end
-    command_queue = {}
-end
-
--- Expose API to Rust
-function get_viewport()
-    return viewport
-end
-
-function get_tool()
-    return tool
-end
-
-function set_tool(t)
-    tool = t
-end
-
-function get_selection()
-    return selection
-end
-
-function is_edit_mode(uuid)
-    return edit_mode_blocks[uuid] == true
-end
-
-function set_edit_mode(uuid, editing)
-    edit_mode_blocks[uuid] = editing
-end
-
-function queue_add_block(entry)
-    queue_command({ type = "add_block", entry = entry })
-end
-
-function queue_remove_block(uuid)
-    queue_command({ type = "remove_block", uuid = uuid })
-end
-
-function queue_move_block(uuid, x, y)
-    queue_command({ type = "move_block", uuid = uuid, x = x, y = y })
-end
-
-function queue_resize_block(uuid, width, height)
-    queue_command({ type = "resize_block", uuid = uuid, width = width, height = height })
-end
-
-function queue_set_hidden(uuid, hidden)
-    queue_command({ type = "set_hidden", uuid = uuid, hidden = hidden })
-end
-
-function queue_set_text(uuid, text, parent_sha256)
-    queue_command({ type = "set_text", uuid = uuid, text = text, parent_sha256 = parent_sha256 })
-end
-
-function queue_pan(dx, dy)
-    queue_command({ type = "pan", dx = dx, dy = dy })
-end
-
-function queue_zoom(factor)
-    queue_command({ type = "zoom", factor = factor })
-end
-
-function flush()
-    flush_commands()
-end
-
-function save_canvas(path)
-    manifest:save(path)
-end
-
-function load_canvas(path)
-    manifest:load(path)
-end
-
--- Initialize with some default blocks
-function init_defaults()
-    local blocks = {
-        {
-            uuid = "019b24e8-7c10-7a2b-8f31-4e920a11c004",
-            kind = "text",
-            role = "note",
-            title = "Welcome",
-            head_sha256 = "0000000000000000000000000000000000000000000000000000000000000000",
-            x = 20, y = 40, width = 300, height = 200, hidden = false
-        },
-        {
-            uuid = "019b24e8-8102-7d44-9c12-77a1b002e910",
-            kind = "text",
-            role = "note",
-            title = "Drag me",
-            head_sha256 = "0000000000000000000000000000000000000000000000000000000000000000",
-            x = 300, y = 110, width = 300, height = 150, hidden = false
-        },
-        {
-            uuid = "019b24e8-89a0-7119-b301-19f44d82a311",
-            kind = "text",
-            role = "note",
-            title = "HAVE example",
-            head_sha256 = "0000000000000000000000000000000000000000000000000000000000000000",
-            x = 110, y = 290, width = 300, height = 150, hidden = false
         }
     }
-    for _, b in ipairs(blocks) do
-        manifest:add_block(b)
+end
+
+local function find_block(id)
+    for _, block in ipairs(document.blocks) do
+        if block.id == id then
+            return block
+        end
+    end
+    return nil
+end
+
+local function copy_value(value)
+    if type(value) ~= "table" then
+        return value
+    end
+    local result = {}
+    for key, child in pairs(value) do
+        result[key] = copy_value(child)
+    end
+    return result
+end
+
+local function blank_content(kind)
+    if kind == "text" then
+        return { kind = "text", value = "" }
+    elseif kind == "code" then
+        return {
+            kind = "code",
+            value = "def transform(inputs):\n    return table(columns=[], rows=[])"
+        }
+    elseif kind == "table" then
+        return {
+            kind = "table",
+            value = { columns = { "column_1" }, rows = { { "" } } }
+        }
+    end
+    error("unknown block kind: " .. tostring(kind))
+end
+
+local function add_block(kind)
+    local offset = (#document.blocks % 8) * 28
+    local id = document.next_id
+    document.next_id = id + 1
+    table.insert(document.blocks, {
+        id = id,
+        kind = kind,
+        x = 60 + offset,
+        y = 60 + offset,
+        width = 340,
+        height = 220,
+        hidden = false,
+        edit_mode = false,
+        content = blank_content(kind),
+        draft = nil
+    })
+end
+
+local function update_one(message)
+    local kind = message.type
+    if kind == "add_block" then
+        add_block(message.kind)
+    elseif kind == "delete_block" then
+        for index, block in ipairs(document.blocks) do
+            if block.id == message.id then
+                table.remove(document.blocks, index)
+                return
+            end
+        end
+    elseif kind == "set_draft" then
+        local block = find_block(message.id)
+        if block and block.edit_mode then
+            block.draft = message.content
+        end
+    elseif kind == "move_block" then
+        local block = find_block(message.id)
+        if block then
+            block.x = block.x + message.dx
+            block.y = block.y + message.dy
+        end
+    elseif kind == "resize_block" then
+        local block = find_block(message.id)
+        if block then
+            block.width = math.max(100, message.width)
+            block.height = math.max(100, message.height)
+        end
+    elseif kind == "begin_edit" then
+        local block = find_block(message.id)
+        if block then
+            block.draft = copy_value(block.content)
+            block.edit_mode = true
+        end
+    elseif kind == "commit_edit" then
+        local block = find_block(message.id)
+        if block then
+            if block.draft ~= nil then
+                block.content = block.draft
+            end
+            block.draft = nil
+            block.edit_mode = false
+        end
+    elseif kind == "discard_edit" then
+        local block = find_block(message.id)
+        if block then
+            block.draft = nil
+            block.edit_mode = false
+        end
+    elseif kind == "bring_to_front" then
+        for index, block in ipairs(document.blocks) do
+            if block.id == message.id then
+                table.remove(document.blocks, index)
+                table.insert(document.blocks, block)
+                return
+            end
+        end
+    elseif kind == "pan_by" then
+        document.camera.offset_x = document.camera.offset_x + message.dx
+        document.camera.offset_y = document.camera.offset_y + message.dy
+    elseif kind == "zoom" then
+        local camera = document.camera
+        local world_x = (message.center_x - message.canvas_min_x - camera.offset_x) / camera.zoom
+        local world_y = (message.center_y - message.canvas_min_y - camera.offset_y) / camera.zoom
+        camera.zoom = math.max(0.1, math.min(10, camera.zoom * message.factor))
+        camera.offset_x = message.center_x - message.canvas_min_x - world_x * camera.zoom
+        camera.offset_y = message.center_y - message.canvas_min_y - world_y * camera.zoom
+    elseif kind ~= "noop" then
+        error("unknown canvas message: " .. tostring(kind))
     end
 end
 
-init_defaults()
+function apply_messages(messages)
+    for _, message in ipairs(messages) do
+        update_one(message)
+    end
+end
+
+function snapshot()
+    return document
+end
 "#;
 
 /// Userdata wrapper for CAS.

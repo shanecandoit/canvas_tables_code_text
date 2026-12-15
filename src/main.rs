@@ -13,7 +13,9 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             cc.egui_ctx.set_fonts(fonts::definitions());
-            Ok(Box::new(app::App::default()))
+            Ok(Box::new(app::App::new().expect(
+                "failed to initialize the embedded Lua state engine",
+            )))
         }),
     )
 }

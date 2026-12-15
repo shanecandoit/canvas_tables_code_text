@@ -12,7 +12,7 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, Vec2,
 };
 
-use crate::app::{BlockContent, CanvasBlock, Model, Msg};
+use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot};
 use crate::cas::BlockKind;
 
 /// Camera with offset and zoom. World `(0, 0)` maps to
@@ -63,7 +63,7 @@ impl Camera {
     }
 }
 
-pub fn render(ui: &mut egui::Ui, model: &Model, msgs: &mut Vec<Msg>) {
+pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
     let rect = ui.available_rect_before_wrap();
 
     // --- Pan gestures ----------------------------------------------------

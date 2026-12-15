@@ -11,12 +11,15 @@ Restating the request with assumptions: You want the desktop application specifi
 
 
 * Embedded [[MluaStateEngine]] and Host Bridge
-1. [ ] Initialize a sandboxed Lua 5.4 or Luau VM via `mlua` at application startup with safe standard libraries enabled.
+1. [x] Initialize a sandboxed Lua 5.4 or Luau VM via `mlua` at application startup with safe standard libraries enabled.
 2. [ ] Expose typed Rust userdata handles and FFI functions to Lua for reading objects, committing revisions, parsing tables, and dispatching Starlark jobs.
 3. [ ] Maintain the authoritative in-memory document state in Lua, including viewport camera coordinates, active selection sets, tool modes, and modal dialogs.
-4. [ ] Build a clean command queue between Lua and Rust so UI mutations batch cleanly within a single frame tick.
+4. [x] Build a clean command queue between Lua and Rust so UI mutations batch cleanly within a single frame tick.
 5. [ ] Implement an undo and redo command stack in Lua for spatial operations (moving, resizing, hiding, and wiring blocks) without mutating immutable content hashes.
-6. [ ] Add error boundary handling around `mlua` calls to surface runtime script errors in a non-crashing status bar toast.
+6. [x] Add error boundary handling around `mlua` calls to surface runtime script errors in a non-crashing status bar toast.
+7. [x] Make Lua the sole mutable owner of blocks, drafts, and camera state; pass typed messages in batches and render read-only Rust snapshots.
+8. [ ] Move selection, tool modes, and modal state into Lua; keep Rust's document data as a generated read-only render snapshot.
+9. [ ] Add focused reducer tests for block creation, movement, edit/commit/discard, and camera updates.
 
 
 * RFC 8785 [[CanonicalJson]] and Identity Generator
