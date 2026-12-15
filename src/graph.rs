@@ -89,8 +89,8 @@ fn validate_kinds(from: &BlockKind, to: &BlockKind) -> Result<(), GraphError> {
         Ok(())
     } else {
         Err(GraphError::InvalidConnection {
-            from: from.clone(),
-            to: to.clone(),
+            from: *from,
+            to: *to,
         })
     }
 }
