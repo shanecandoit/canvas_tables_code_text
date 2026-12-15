@@ -1,14 +1,4 @@
-mod app;
-mod canonical;
-mod canvas;
-mod cas;
-mod fonts;
-mod graph;
-mod lua;
-mod manifest;
-mod runtime;
-mod table_diff;
-mod view;
+use canvas_tables_code_text::{app, fonts};
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {

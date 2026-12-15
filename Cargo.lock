@@ -709,6 +709,7 @@ dependencies = [
  "hex",
  "mlua",
  "serde",
+ "serde-value",
  "serde_json",
  "serde_yaml",
  "sha2",

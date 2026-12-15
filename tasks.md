@@ -22,7 +22,7 @@ Restating the request with assumptions: You want the desktop application specifi
 * RFC 8785 [[CanonicalJson]] and Identity Generator
 1. [ ] Implement UUIDv7 generation in Rust to assign time-ordered persistent `uuid` identifiers when new blocks are created on a canvas.
 2. [ ] Build a strict RFC 8785 canonical JSON serializer that sorts all object keys lexicographically and strips insignificant whitespace.
-3. [ ] Normalize floating-point numbers during canonicalization so `-0.0` converts to `0` and `NaN` or `Infinity` values fail validation cleanly.
+3. [x] Normalize floating-point numbers during canonicalization so `-0.0` converts to `0` and `NaN` or `Infinity` values fail validation cleanly.
 4. [ ] Implement SHA-256 digest computation over canonical JSON byte streams to produce deterministic `sha256` content identifiers.
 5. [ ] Define canonical payload schemas for `text`, `code`, and `table` blocks that exclude mutable spatial metadata (`x`, `y`, `width`, `height`, `hidden`).
 6. [ ] Write unit tests verifying that identically structured tables imported from differently formatted CSV or JSON inputs produce identical SHA-256 hashes.
@@ -75,37 +75,37 @@ Restating the request with assumptions: You want the desktop application specifi
 
 * Directed Graph and Arrow Wiring Engine
 1. [ ] Render input and output anchor ports on block edges and support interactive click-and-drag arrow creation between ports.
-2. [ ] Enforce connection typing rules allowing `table -> code` data inputs, `code -> table` data outputs, and `text -> any` annotation links.
+2. [x] Enforce connection typing rules allowing `table -> code` data inputs, `code -> table` data outputs, and `text -> any` annotation links.
 3. [ ] Run a depth-first reachability check in Lua before finalizing any arrow so cyclic dependencies are blocked with a visual warning.
-4. [ ] Auto-generate sanitized Starlark parameter identifiers for new `table -> code` arrows from the source table title and allow inline renaming of `binding` labels.
-5. [ ] Support multi-output routing from a single `code` block to multiple `derived` table blocks using named output keys.
+4. [x] Auto-generate sanitized Starlark parameter identifiers for new `table -> code` arrows from the source table title and allow inline renaming of `binding` labels.
+5. [x] Support multi-output routing from a single `code` block to multiple `derived` table blocks using named output keys.
 6. [ ] Highlight upstream and downstream dependency chains when hovering or selecting a block or arrow.
 
 
 * Hermetic [[StarlarkRuntime]] Execution Worker
-1. [ ] Embed `starlark-rust` with filesystem, network, clock, and randomness globals stripped to guarantee pure deterministic evaluation.
-2. [ ] Spawn a background Rust worker thread pool communicating via channels so Starlark evaluation never blocks UI rendering frames.
+1. [x] Embed `starlark-rust` with filesystem, network, clock, and randomness globals stripped to guarantee pure deterministic evaluation.
+2. [x] Spawn a background Rust worker thread pool communicating via channels so Starlark evaluation never blocks UI rendering frames.
 3. [ ] Expose connected upstream tables as a read-only `inputs` struct inside `def transform(inputs):` with `.columns`, `.rows`, and `.row_count()` accessors.
 4. [ ] Implement built-in functional table helpers in Rust (`filter`, `map`, `select`, `group_by`, `sort_by`, and `join`) callable from Starlark scripts.
-5. [ ] Compute an execution cache key (`sha256(code_sha256 + sorted_input_bindings)`) to skip re-running unchanged transforms.
+5. [x] Compute an execution cache key (`sha256(code_sha256 + sorted_input_bindings)`) to skip re-running unchanged transforms.
 6. [ ] Commit produced output tables to `.objects/sha256/` with `parent_sha256` pointing to the target output block's previous hash, and display structured tracebacks on evaluation errors.
 
 
 * Topological [[LinearView]] Layout Solver
 1. [ ] Add a top toolbar toggle switching smoothly between [[SpatialCanvas]] and [[LinearView]] over the exact same in-memory document state.
 2. [ ] Implement a longest-path topological rank solver in Lua that assigns `rank 0` to source input tables, intermediate ranks to dependent `code` blocks, and final ranks to output and `want` tables.
-3. [ ] Group `text` annotation blocks directly adjacent to the blocks they document inside the vertical flow.
+3. [x] Group `text` annotation blocks directly adjacent to the blocks they document inside the vertical flow.
 4. [ ] Render a responsive centered single-column layout where input tables appear at the top, Starlark code blocks sit in the middle, and output tables appear below.
 5. [ ] Draw faint low-contrast vertical Bezier lines (`1.5px` stroke at `20%` opacity) connecting output ports on upper cards to input ports on lower cards.
 6. [ ] Keep inline editing, `CommitGate` controls, and live execution active inside [[LinearView]] without altering saved spatial `(x, y)` coordinates.
 
 
 * Verification and [[HaveWantContract]] Diff Engine
-1. [ ] Support explicit `have` and `want` role tags on table blocks so domain users can specify current inputs alongside expected outputs.
+1. [x] Support explicit `have` and `want` role tags on table blocks so domain users can specify current inputs alongside expected outputs.
 2. [ ] Automatically pair `derived` output tables with adjacent or linked `want` target tables for continuous verification.
 3. [ ] Perform an instant O(1) cryptographic comparison between `derived.head_sha256` and `want.head_sha256` after every Starlark execution.
 4. [ ] Display a green `VERIFIED` badge on output blocks whenever `derived.sha256` matches `want.sha256` byte-for-byte.
-5. [ ] Build a structured table diff engine in Rust that reports missing or extra columns, row count mismatches, and cell-level `expected` versus `actual` differences when hashes diverge.
+5. [x] Build a structured table diff engine in Rust that reports missing or extra columns, row count mismatches, and cell-level `expected` versus `actual` differences when hashes diverge.
 6. [ ] Render inline red and green cell diff highlights inside mismatched tables so developers can iterate on Starlark code until every `want` contract passes.
 
 

@@ -135,19 +135,34 @@ fn has_path(manifest: &CanvasManifest, start: Uuid, target: Uuid) -> bool {
 /// `derived` blocks share a final output row; text annotations follow the
 /// first explicitly linked block.
 pub fn linear_layout(manifest: &CanvasManifest) -> Result<LinearLayout, GraphError> {
-    let ids: HashSet<Uuid> = manifest.blocks.iter().map(|block| block.uuid).collect();
+    let all_ids: HashSet<Uuid> = manifest.blocks.iter().map(|block| block.uuid).collect();
+    let visible_blocks: Vec<&BlockEntry> = manifest
+        .blocks
+        .iter()
+        .filter(|block| !block.hidden)
+        .collect();
+    let ids: HashSet<Uuid> = visible_blocks.iter().map(|block| block.uuid).collect();
     let mut outgoing: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     let mut incoming: HashMap<Uuid, usize> = HashMap::new();
-    for block in &manifest.blocks {
+    for block in &visible_blocks {
         outgoing.entry(block.uuid).or_default();
         incoming.entry(block.uuid).or_insert(0);
     }
     for arrow in &manifest.arrows {
-        if !ids.contains(&arrow.from_uuid) {
+        if !all_ids.contains(&arrow.from_uuid) {
             return Err(GraphError::MissingBlock(arrow.from_uuid));
         }
-        if !ids.contains(&arrow.to_uuid) {
+        if !all_ids.contains(&arrow.to_uuid) {
             return Err(GraphError::MissingBlock(arrow.to_uuid));
+        }
+        if !ids.contains(&arrow.from_uuid) || !ids.contains(&arrow.to_uuid) {
+            continue;
+        }
+        let source = manifest
+            .block(&arrow.from_uuid)
+            .expect("validated arrow source exists");
+        if source.kind == BlockKind::Text {
+            continue; // annotations group cards but do not affect dependency depth
         }
         outgoing
             .entry(arrow.from_uuid)
@@ -156,8 +171,7 @@ pub fn linear_layout(manifest: &CanvasManifest) -> Result<LinearLayout, GraphErr
         *incoming.entry(arrow.to_uuid).or_default() += 1;
     }
 
-    let mut queue: VecDeque<Uuid> = manifest
-        .blocks
+    let mut queue: VecDeque<Uuid> = visible_blocks
         .iter()
         .filter(|block| incoming.get(&block.uuid).copied().unwrap_or(0) == 0)
         .map(|block| block.uuid)
@@ -180,38 +194,47 @@ pub fn linear_layout(manifest: &CanvasManifest) -> Result<LinearLayout, GraphErr
             }
         }
     }
-    if visited != manifest.blocks.len() {
+    if visited != visible_blocks.len() {
         return Err(GraphError::Cycle);
     }
 
-    let output_rank = manifest
-        .blocks
+    let output_rank = visible_blocks
         .iter()
-        .filter(|block| !matches!(block.role, BlockRole::Want | BlockRole::Derived))
+        .filter(|block| {
+            !matches!(block.role, BlockRole::Want | BlockRole::Derived)
+                || !outgoing
+                    .get(&block.uuid)
+                    .is_some_and(|targets| targets.is_empty())
+        })
         .filter_map(|block| ranks.get(&block.uuid).copied())
         .max()
         .unwrap_or(0)
         + 1;
-    for block in &manifest.blocks {
-        if matches!(block.role, BlockRole::Want | BlockRole::Derived) {
+    for block in &visible_blocks {
+        if matches!(block.role, BlockRole::Want | BlockRole::Derived)
+            && outgoing
+                .get(&block.uuid)
+                .is_some_and(|targets| targets.is_empty())
+        {
             ranks.insert(block.uuid, output_rank);
         }
     }
 
-    for block in &manifest.blocks {
+    for block in &visible_blocks {
         if block.kind != BlockKind::Text {
             continue;
         }
-        let linked_rank = outgoing
-            .get(&block.uuid)
-            .and_then(|targets| targets.first())
-            .and_then(|target| ranks.get(target))
+        let linked_rank = manifest
+            .arrows
+            .iter()
+            .find(|arrow| arrow.from_uuid == block.uuid && ids.contains(&arrow.to_uuid))
+            .and_then(|arrow| ranks.get(&arrow.to_uuid))
             .copied()
             .or_else(|| {
                 manifest
                     .arrows
                     .iter()
-                    .find(|arrow| arrow.to_uuid == block.uuid)
+                    .find(|arrow| arrow.to_uuid == block.uuid && ids.contains(&arrow.from_uuid))
                     .and_then(|arrow| ranks.get(&arrow.from_uuid))
                     .copied()
             });
@@ -221,7 +244,7 @@ pub fn linear_layout(manifest: &CanvasManifest) -> Result<LinearLayout, GraphErr
     }
 
     let mut rows: HashMap<usize, Vec<Uuid>> = HashMap::new();
-    for block in &manifest.blocks {
+    for block in &visible_blocks {
         rows.entry(ranks[&block.uuid]).or_default().push(block.uuid);
     }
     for row in rows.values_mut() {
@@ -270,6 +293,28 @@ pub fn sanitize_binding(title: &str) -> String {
     if output.as_bytes()[0].is_ascii_digit() {
         output.insert_str(0, "input_");
     }
+    if matches!(
+        output.as_str(),
+        "and"
+            | "break"
+            | "continue"
+            | "def"
+            | "elif"
+            | "else"
+            | "for"
+            | "if"
+            | "in"
+            | "lambda"
+            | "load"
+            | "not"
+            | "or"
+            | "pass"
+            | "return"
+            | "while"
+            | "yield"
+    ) {
+        output.insert_str(0, "input_");
+    }
     output
 }
 
@@ -296,20 +341,34 @@ mod tests {
     fn typed_edges_and_cycles_are_enforced() {
         let input = block(BlockKind::Table, BlockRole::Have);
         let code = block(BlockKind::Code, BlockRole::Transform);
+        let middle = block(BlockKind::Table, BlockRole::Input);
+        let second_code = block(BlockKind::Code, BlockRole::Transform);
         let output = block(BlockKind::Table, BlockRole::Derived);
-        let ids = [input.uuid, code.uuid, output.uuid];
+        let note = block(BlockKind::Text, BlockRole::Note);
+        let ids = [
+            input.uuid,
+            code.uuid,
+            middle.uuid,
+            second_code.uuid,
+            output.uuid,
+            note.uuid,
+        ];
         let mut manifest = CanvasManifest::new("graph".into());
-        manifest.blocks.extend([input, code, output]);
+        manifest
+            .blocks
+            .extend([input, code, middle, second_code, output, note]);
 
         connect(&mut manifest, ids[0], ids[1], "Raw Orders").unwrap();
         connect(&mut manifest, ids[1], ids[2], "result").unwrap();
-        assert_eq!(
-            connect(&mut manifest, ids[2], ids[0], "cycle"),
-            Err(GraphError::InvalidConnection {
-                from: BlockKind::Table,
-                to: BlockKind::Table
-            })
-        );
+        connect(&mut manifest, ids[2], ids[3], "next").unwrap();
+        assert!(matches!(
+            connect(&mut manifest, ids[3], ids[0], "cycle"),
+            Err(GraphError::Cycle)
+        ));
+        assert!(matches!(
+            connect(&mut manifest, ids[0], ids[5], "invalid"),
+            Err(GraphError::InvalidConnection { .. })
+        ));
         assert_eq!(manifest.arrows[0].binding, "raw_orders");
     }
 

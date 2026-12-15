@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use serde_json::Value as JsonValue;
-use starlark::environment::{Globals, Module};
+use starlark::environment::{GlobalsBuilder, LibraryExtension, Module};
 use starlark::eval::Evaluator;
 use starlark::syntax::{AstModule, Dialect};
 use uuid::Uuid;
@@ -168,6 +168,13 @@ impl StarlarkWorker {
             Err(error) => Err(error),
         }
     }
+
+    pub fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<ExecutionOutcome, mpsc::RecvTimeoutError> {
+        self.results.recv_timeout(timeout)
+    }
 }
 
 fn run_job(
@@ -282,7 +289,11 @@ fn evaluate_job(job: &ExecutionJob) -> Result<BTreeMap<String, BlockPayload>, St
     let program = build_program(job)?;
     let ast = AstModule::parse("transform.star", program, &Dialect::Standard)
         .map_err(|error| error.to_string())?;
-    let globals = Globals::standard();
+    let mut globals_builder = GlobalsBuilder::standard();
+    LibraryExtension::StructType.add(&mut globals_builder);
+    LibraryExtension::Map.add(&mut globals_builder);
+    LibraryExtension::Filter.add(&mut globals_builder);
+    let globals = globals_builder.build();
     let result_json = Module::with_temp_heap(|module| -> anyhow::Result<String> {
         let mut evaluator = Evaluator::new(&module);
         evaluator.set_max_tick_count(MAX_TICKS)?;
@@ -537,7 +548,7 @@ mod tests {
             },
         );
         let job = ExecutionJob::new(
-            "def transform(inputs):\n    rows = []\n    for row in inputs.orders.rows:\n        rows.append([row[\"qty\"] * 2])\n    assert inputs.orders.row_count() == 2\n    return table(columns=[\"double\"], rows=rows)".into(),
+            "def transform(inputs):\n    rows = []\n    for row in inputs.orders.rows:\n        rows.append([row[\"qty\"] * 2])\n    return table(columns=[\"double\", \"source_rows\"], rows=[[row[0], inputs.orders.row_count()] for row in rows])".into(),
             inputs,
             targets,
         )
@@ -548,7 +559,10 @@ mod tests {
         };
         assert_eq!(
             rows,
-            &vec![vec![TableCell::Int(4)], vec![TableCell::Int(6)]]
+            &vec![
+                vec![TableCell::Int(4), TableCell::Int(2)],
+                vec![TableCell::Int(6), TableCell::Int(2)],
+            ]
         );
     }
 
@@ -583,5 +597,60 @@ mod tests {
         )
         .unwrap();
         assert!(build_program(&job).unwrap_err().contains("collision"));
+    }
+
+    #[test]
+    fn background_worker_commits_outputs_and_reuses_execution_cache() {
+        let root = std::env::temp_dir().join(format!("canvas-cas-test-{}", Uuid::now_v7()));
+        let cas = Arc::new(Cas::new(&root).unwrap());
+        let worker = StarlarkWorker::new(Arc::clone(&cas), 1);
+        let mut inputs = BTreeMap::new();
+        inputs.insert("orders".into(), simple_input());
+        let output_uuid = Uuid::now_v7();
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            "result".into(),
+            OutputTarget {
+                uuid: output_uuid,
+                parent_sha256: None,
+            },
+        );
+        let job = ExecutionJob::new(
+            "def transform(inputs):\n    return table(columns=[\"qty\"], rows=[[row[\"qty\"] * 3] for row in inputs.orders.rows])".into(),
+            inputs,
+            targets,
+        )
+        .unwrap();
+
+        worker.submit(job.clone()).unwrap();
+        let first = worker
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(first.error, None);
+        assert!(!first.cache_hit);
+        let first_output = &first.outputs["result"];
+        assert_eq!(first_output.uuid, output_uuid);
+        assert_eq!(
+            cas.read(&first_output.sha256).unwrap().payload,
+            first_output.payload
+        );
+
+        worker.submit(job).unwrap();
+        let second = worker
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(second.error, None);
+        assert!(second.cache_hit);
+        assert_eq!(second.outputs["result"].sha256, first_output.sha256);
+
+        let object_path = cas.path(&first_output.sha256);
+        drop(worker);
+        drop(cas);
+        if let Ok(metadata) = std::fs::metadata(&object_path) {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(&object_path, permissions);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

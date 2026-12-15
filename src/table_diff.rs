@@ -1,7 +1,7 @@
 //! Have/Want hash verification and a structured table comparison for mismatches.
 
 use crate::canonical::{Sha256Hash, content_hash};
-use crate::cas::{BlockPayload, TableCell, TableColumn};
+use crate::cas::{BlockPayload, TableCell, TableColumn, TableType};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CellDifference {
@@ -15,16 +15,25 @@ pub struct CellDifference {
 pub struct TableDiff {
     pub missing_columns: Vec<String>,
     pub extra_columns: Vec<String>,
+    pub type_mismatches: Vec<ColumnTypeDifference>,
     pub column_order_mismatch: bool,
     pub expected_rows: usize,
     pub actual_rows: usize,
     pub cell_differences: Vec<CellDifference>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnTypeDifference {
+    pub column: String,
+    pub expected: TableType,
+    pub actual: TableType,
+}
+
 impl TableDiff {
     pub fn is_empty(&self) -> bool {
         self.missing_columns.is_empty()
             && self.extra_columns.is_empty()
+            && self.type_mismatches.is_empty()
             && !self.column_order_mismatch
             && self.expected_rows == self.actual_rows
             && self.cell_differences.is_empty()
@@ -47,6 +56,11 @@ pub enum ContractResult {
     },
 }
 
+/// O(1) equality check for already computed Have/Want content hashes.
+pub fn verify_hashes(expected: &Sha256Hash, actual: &Sha256Hash) -> bool {
+    expected == actual
+}
+
 /// Compare immutable table payloads by canonical hash first. On a mismatch,
 /// align shared columns by name and report cell-level differences.
 pub fn verify_table_contract(
@@ -55,7 +69,7 @@ pub fn verify_table_contract(
 ) -> Result<ContractResult, String> {
     let expected_hash = content_hash(expected).map_err(|error| error.to_string())?;
     let actual_hash = content_hash(actual).map_err(|error| error.to_string())?;
-    if expected_hash == actual_hash {
+    if verify_hashes(&expected_hash, &actual_hash) {
         return Ok(ContractResult::Verified {
             hash: expected_hash,
         });
@@ -95,6 +109,20 @@ pub fn diff_tables(
         .iter()
         .filter(|name| !expected_names.contains(name))
         .map(|name| (*name).to_owned())
+        .collect();
+    let type_mismatches = expected_columns
+        .iter()
+        .filter_map(|expected| {
+            actual_columns
+                .iter()
+                .find(|actual| actual.name == expected.name)
+                .filter(|actual| actual.col_type != expected.col_type)
+                .map(|actual| ColumnTypeDifference {
+                    column: expected.name.clone(),
+                    expected: expected.col_type.clone(),
+                    actual: actual.col_type.clone(),
+                })
+        })
         .collect();
     let common_columns: Vec<&TableColumn> = expected_columns
         .iter()
@@ -144,6 +172,7 @@ pub fn diff_tables(
     TableDiff {
         missing_columns,
         extra_columns,
+        type_mismatches,
         column_order_mismatch,
         expected_rows: expected_rows.len(),
         actual_rows: actual_rows.len(),
