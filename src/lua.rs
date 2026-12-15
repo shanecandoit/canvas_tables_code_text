@@ -343,6 +343,8 @@ impl UserData for Sha256Hash {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::BlockContent;
+    use crate::cas::BlockKind;
     use egui::Vec2;
 
     #[test]
@@ -366,5 +368,68 @@ mod tests {
         let after = engine.snapshot().unwrap();
         let moved = after.blocks.iter().find(|block| block.id == 2).unwrap().pos;
         assert_eq!(moved, original + Vec2::new(80.0, 40.0));
+    }
+
+    #[test]
+    fn reducer_creates_edits_discards_commits_and_pans() {
+        let engine = LuaStateEngine::new().unwrap();
+
+        engine
+            .apply_messages(&[Msg::AddBlock(BlockKind::Text)])
+            .unwrap();
+        let created = engine.snapshot().unwrap();
+        assert_eq!(created.blocks.len(), 4);
+        let block = created.blocks.iter().find(|block| block.id == 4).unwrap();
+        assert_eq!(block.content, BlockContent::Text(String::new()));
+
+        engine
+            .apply_messages(&[
+                Msg::BeginEdit(4),
+                Msg::SetDraft {
+                    id: 4,
+                    content: BlockContent::Text("discard this draft".to_owned()),
+                },
+            ])
+            .unwrap();
+        let editing = engine.snapshot().unwrap();
+        let block = editing.blocks.iter().find(|block| block.id == 4).unwrap();
+        assert!(block.edit_mode);
+        assert_eq!(block.content, BlockContent::Text(String::new()));
+        assert_eq!(
+            block.draft,
+            Some(BlockContent::Text("discard this draft".to_owned()))
+        );
+
+        engine.apply_messages(&[Msg::DiscardEdit(4)]).unwrap();
+        let discarded = engine.snapshot().unwrap();
+        let block = discarded.blocks.iter().find(|block| block.id == 4).unwrap();
+        assert!(!block.edit_mode);
+        assert!(block.draft.is_none());
+        assert_eq!(block.content, BlockContent::Text(String::new()));
+
+        let original_camera = discarded.camera.offset;
+        engine
+            .apply_messages(&[
+                Msg::BeginEdit(4),
+                Msg::SetDraft {
+                    id: 4,
+                    content: BlockContent::Text("keep this draft".to_owned()),
+                },
+                Msg::CommitEdit(4),
+                Msg::PanBy(Vec2::new(24.0, -12.0)),
+            ])
+            .unwrap();
+        let committed = engine.snapshot().unwrap();
+        let block = committed.blocks.iter().find(|block| block.id == 4).unwrap();
+        assert!(!block.edit_mode);
+        assert!(block.draft.is_none());
+        assert_eq!(
+            block.content,
+            BlockContent::Text("keep this draft".to_owned())
+        );
+        assert_eq!(
+            committed.camera.offset,
+            original_camera + Vec2::new(24.0, -12.0)
+        );
     }
 }

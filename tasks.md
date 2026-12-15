@@ -19,7 +19,7 @@ Restating the request with assumptions: You want the desktop application specifi
 6. [x] Add error boundary handling around `mlua` calls to surface runtime script errors in a non-crashing status bar toast.
 7. [x] Make Lua the sole mutable owner of blocks, drafts, and camera state; pass typed messages in batches and render read-only Rust snapshots.
 8. [ ] Move selection, tool modes, and modal state into Lua; keep Rust's document data as a generated read-only render snapshot.
-9. [ ] Add focused reducer tests for block creation, movement, edit/commit/discard, and camera updates.
+9. [x] Add focused reducer tests for block creation, movement, edit/commit/discard, and camera updates.
 
 
 * RFC 8785 [[CanonicalJson]] and Identity Generator
