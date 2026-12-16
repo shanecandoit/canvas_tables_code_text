@@ -1,13 +1,20 @@
 # Canvas Text Boxes - convenience targets wrapping cargo.
 # Recipes must start with a TAB character (standard make requirement).
 
-.PHONY: build run check clippy fmt test clean
+.PHONY: all build release run check clippy fmt test clean
 
 all: fmt test clippy check build
 
-## Build the app (debug binary in target/debug/)
+## Build the debug binary, then start a release build in the background
 build:
-	cargo build && cargo build --release & 2>&1 >/dev/null
+	cargo build
+	@mkdir -p target
+	@nohup cargo build --release </dev/null >target/release-build.log 2>&1 & \
+		printf 'Release build started in background (PID %s); log: target/release-build.log\n' "$$!"
+
+## Build the release binary in the foreground
+release:
+	cargo build --release
 
 ## Build and launch the app window
 run:
