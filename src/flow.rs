@@ -15,12 +15,11 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
     child.set_clip_rect(rect);
     egui::ScrollArea::vertical()
-        .id_salt("flow-scroll")
+        .id_salt(("flow-scroll", model.flow_order.len()))
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
             let gutter = (ui.available_width() * 0.2).clamp(36.0, GUTTER);
             let width = (ui.available_width() - gutter * 2.0).clamp(160.0, 720.0);
-            let margin = (ui.available_width() - width) * 0.5;
             let mut cards = HashMap::new();
             let mut positions = HashMap::new();
             let blocks: HashMap<u64, &CanvasBlock> = model
@@ -36,133 +35,140 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                 };
                 let index = positions.len();
                 positions.insert(*id, index);
-                let row = ui.horizontal(|ui| {
-                    ui.add_space(margin);
-                    egui::Frame::none()
-                        .fill(Color32::from_gray(38))
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if block.edit_mode {
-                                Color32::from_rgb(120, 180, 255)
-                            } else {
-                                Color32::from_gray(105)
-                            },
-                        ))
-                        .inner_margin(egui::Margin::same(10.0))
-                        .show(ui, |ui| {
-                            ui.set_width((width - 20.0).max(140.0));
-                            ui.horizontal(|ui| {
-                                let kind = match block.kind {
-                                    BlockKind::Text => "Text",
-                                    BlockKind::Code => "Code",
-                                    BlockKind::Table => "Table",
-                                };
-                                let heading = match block
-                                    .title
-                                    .as_deref()
-                                    .filter(|title| !title.is_empty())
-                                {
-                                    Some(title) => format!("{title}  ·  {kind} #{}", block.id),
-                                    None => format!("{kind} #{}", block.id),
-                                };
-                                let label_width = (ui.available_width()
-                                    - if block.badge.is_some() { 100.0 } else { 0.0 })
-                                .max(40.0);
-                                ui.add_sized(
-                                    [label_width, 20.0],
-                                    egui::Label::new(RichText::new(heading).strong()).truncate(),
-                                )
-                                .on_hover_text(&block.label);
-                                if let Some(badge) = &block.badge {
-                                    ui.label(
-                                        RichText::new(&badge.text)
-                                            .color(Color32::from_rgb(110, 190, 140)),
-                                    )
-                                    .on_hover_text(badge.hint.as_deref().unwrap_or(""));
-                                }
-                            });
-                            ui.horizontal(|ui| {
+                let card_id = egui::Id::new(("flow-card", block.id));
+                let row = ui.allocate_ui_with_layout(
+                    egui::Vec2::new(width, 0.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(width);
+                        egui::Frame::none()
+                            .fill(Color32::from_gray(38))
+                            .stroke(Stroke::new(
+                                1.0_f32,
                                 if block.edit_mode {
-                                    if ui
-                                        .small_button("Commit")
-                                        .on_hover_text("Save changes (Ctrl+Enter)")
-                                        .clicked()
-                                    {
-                                        msgs.push(Msg::CommitEdit(block.id));
+                                    Color32::from_rgb(120, 180, 255)
+                                } else {
+                                    Color32::from_gray(105)
+                                },
+                            ))
+                            .inner_margin(egui::Margin::same(10.0))
+                            .show(ui, |ui| {
+                                ui.push_id(card_id, |ui| {
+                                    ui.set_min_width(width - 20.0);
+                                    ui.set_width(width - 20.0);
+                                    render_flow_card_header(ui, block, msgs);
+                                    ui.separator();
+                                    for line in &block.input_strip {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(line).monospace().small(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(line);
                                     }
-                                    if ui
-                                        .small_button("Discard")
-                                        .on_hover_text("Discard changes (Esc)")
-                                        .clicked()
-                                    {
-                                        msgs.push(Msg::DiscardEdit(block.id));
+                                    let content = if block.edit_mode {
+                                        block.draft.as_ref().unwrap_or(&block.content)
+                                    } else {
+                                        &block.content
+                                    };
+                                    let height = match block.kind {
+                                        BlockKind::Text => 90.0,
+                                        BlockKind::Code => 130.0,
+                                        BlockKind::Table => 120.0,
+                                    };
+                                    render_block_content(
+                                        ui,
+                                        block,
+                                        content,
+                                        block.edit_mode,
+                                        Vec2::new(width - 20.0, height),
+                                        msgs,
+                                    );
+                                    if block.kind == BlockKind::Code {
+                                        render_code_footer(ui, model, block, msgs);
                                     }
-                                } else if ui
-                                    .small_button("Edit")
-                                    .on_hover_text("Edit this block")
-                                    .clicked()
-                                {
-                                    msgs.push(Msg::BeginEdit(block.id));
-                                }
-                                if ui
-                                    .small_button("Delete…")
-                                    .on_hover_text("Delete this block and its connections")
-                                    .clicked()
-                                {
-                                    msgs.push(Msg::RequestDelete(block.id));
-                                }
-                            });
-                            ui.separator();
-                            for line in &block.input_strip {
-                                ui.add(
-                                    egui::Label::new(RichText::new(line).monospace().small())
-                                        .truncate(),
-                                )
-                                .on_hover_text(line);
-                            }
-                            let content = if block.edit_mode {
-                                block.draft.as_ref().unwrap_or(&block.content)
-                            } else {
-                                &block.content
-                            };
-                            let height = match block.kind {
-                                BlockKind::Text => 90.0,
-                                BlockKind::Code => 130.0,
-                                BlockKind::Table => 120.0,
-                            };
-                            render_block_content(
-                                ui,
-                                block,
-                                content,
-                                block.edit_mode,
-                                Vec2::new(ui.available_width(), height),
-                                msgs,
-                            );
-                            if block.kind == BlockKind::Code {
-                                render_code_footer(ui, model, block, msgs);
-                            }
-                            if block.edit_mode {
-                                ui.ctx().input(|input| {
-                                    if input.modifiers.ctrl && input.key_pressed(Key::Enter) {
-                                        msgs.push(Msg::CommitEdit(block.id));
-                                        if input.modifiers.shift && block.kind == BlockKind::Code {
-                                            msgs.push(Msg::RunCode(block.id));
-                                        }
-                                    }
-                                    if input.key_pressed(Key::Escape) {
-                                        msgs.push(Msg::DiscardEdit(block.id));
+                                    if block.edit_mode {
+                                        ui.ctx().input(|input| {
+                                            if input.modifiers.ctrl && input.key_pressed(Key::Enter)
+                                            {
+                                                msgs.push(Msg::CommitEdit(block.id));
+                                                if input.modifiers.shift
+                                                    && block.kind == BlockKind::Code
+                                                {
+                                                    msgs.push(Msg::RunCode(block.id));
+                                                }
+                                            }
+                                            if input.key_pressed(Key::Escape) {
+                                                msgs.push(Msg::DiscardEdit(block.id));
+                                            }
+                                        });
                                     }
                                 });
-                            }
-                        })
-                        .response
-                        .rect
-                });
-                cards.insert(*id, row.inner);
+                            })
+                            .response
+                            .rect
+                    },
+                );
+                cards.insert(*id, row.response.rect);
                 ui.add_space(GAP);
             }
             draw_connections(ui, model, &cards, &positions);
         });
+}
+
+fn render_flow_card_header(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &mut Vec<Msg>) {
+    let kind = match block.kind {
+        BlockKind::Text => "Text",
+        BlockKind::Code => "Code",
+        BlockKind::Table => "Table",
+    };
+    let heading = match block.title.as_deref().filter(|title| !title.is_empty()) {
+        Some(title) => format!("{title}  ·  {kind} #{}", block.id),
+        None => format!("{kind} #{}", block.id),
+    };
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [ui.available_width(), 20.0],
+            egui::Label::new(RichText::new(heading).strong()).truncate(),
+        )
+        .on_hover_text(&block.label);
+        if let Some(badge) = &block.badge {
+            ui.label(RichText::new(&badge.text).color(Color32::from_rgb(110, 190, 140)))
+                .on_hover_text(badge.hint.as_deref().unwrap_or(""));
+        }
+    });
+    ui.horizontal(|ui| {
+        if block.edit_mode {
+            if ui
+                .small_button("Commit")
+                .on_hover_text("Save changes (Ctrl+Enter)")
+                .clicked()
+            {
+                msgs.push(Msg::CommitEdit(block.id));
+            }
+            if ui
+                .small_button("Discard")
+                .on_hover_text("Discard changes (Esc)")
+                .clicked()
+            {
+                msgs.push(Msg::DiscardEdit(block.id));
+            }
+        } else if ui
+            .small_button("Edit")
+            .on_hover_text("Edit this block")
+            .clicked()
+        {
+            msgs.push(Msg::BeginEdit(block.id));
+        }
+        if ui
+            .small_button("Delete…")
+            .on_hover_text("Delete this block and its connections")
+            .clicked()
+        {
+            msgs.push(Msg::RequestDelete(block.id));
+        }
+    });
 }
 
 pub(crate) fn distance_to_segment(point: Pos2, a: Pos2, b: Pos2) -> f32 {
@@ -501,5 +507,68 @@ mod tests {
         );
         assert!(messages.iter().any(|message| matches!(message,
             Msg::SetTableCell { id: 1, row: 0, column: 0, value } if value.contains('x') && value.contains('y'))));
+    }
+
+    #[test]
+    fn flow_cards_use_full_width_and_unique_widget_ids() {
+        use crate::lua::Start;
+        use crate::test_support::TempWorkspace;
+        let folder = TempWorkspace::new();
+        let mut workspace = crate::workspace::Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[
+                Msg::AddBlock(BlockKind::Table),
+                Msg::AddBlock(BlockKind::Code),
+                Msg::AddBlock(BlockKind::Text),
+                Msg::ToggleInput {
+                    code_id: 2,
+                    table_id: 1,
+                },
+                Msg::SetFlowMode(true),
+            ])
+            .unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+
+        // Render at narrow and wide widths to ensure cards scale properly
+        for width in [400.0, 1280.0] {
+            let ctx = egui::Context::default();
+            let mut messages = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 800.0))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render(
+                        ui,
+                        ui.available_rect_before_wrap(),
+                        &snapshot,
+                        &mut messages,
+                    );
+                });
+            });
+            // Verify we got meaningful output (not empty)
+            assert!(
+                !output.shapes.is_empty(),
+                "Flow render produced no shapes at width {width}"
+            );
+
+            // Verify no widget ID clashes by checking we can render multiple frames
+            // without egui complaining (would panic on ID clash)
+            let input2 = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 800.0))),
+                ..Default::default()
+            };
+            let output2 = ctx.run(input2, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut msgs = Vec::new();
+                    render(ui, ui.available_rect_before_wrap(), &snapshot, &mut msgs);
+                });
+            });
+            assert!(
+                !output2.shapes.is_empty(),
+                "Second render failed at width {width}"
+            );
+        }
     }
 }

@@ -3,6 +3,15 @@ Task list for the desktop app: a native Rust host (`eframe` and `egui`) with an 
 
 Ground rules: app logic goes in Lua wherever it can (what a control does, what a label says); Rust hashes, stores, types tables, runs Starlark and draws. Each section starts with a one-line summary of finished work (details are in git history); the numbered items are what is left.
 
+Next up — HaveWant and FlowNotebook, in this order (the analyst workflow; everything else waits):
+1. HaveWantContract 3: role picker in the block header (`have`, `want`, `input`, `note`) — roles and their one-line explanations live in Lua; unlocks setting roles without hand-editing `.canvas.yaml`.
+2. YamlManifest 3 + HaveWantContract 1–2: `examples` in the schema (Lua validates membership), Example frames, "New example" / "Make example from selection".
+3. HaveWantContract 7: call `diff_tables` from the UI so a mismatch says why (`✗ 2 of 3 rows differ · missing column total`); Lua formats the summary. Unblocks FlowNotebook 18 (goal bar) and 20 (suggestions).
+4. FlowNotebook 16–18, 21: the bridge slice — New bridge, explicit Want pairing, goal bar, + Add step. Bridge state (steps, pairing, suggestions) is Lua-owned.
+5. FlowNotebook 20, 22: next-step suggestions and form steps writing Starlark from `lua/snippets.lua`.
+6. FlowNotebook 28 + HaveWantContract 18: the example bridge with an end-to-end ✓ test, then headless `canvas verify`.
+Done along the way: FlowNotebook 15 (card layout fix), an e2e test fixing the exercise in Flow across view switches and a reopen (validation 13, partial), UI scale/window persistence (UiFriendliness 1).
+
 * Desktop Shell and [[EguiRenderer]]
 Done: `eframe` window with native HiDPI scale combined with the Lua zoom; bundled proportional and monospace fonts, with a test that every symbol drawn has a glyph.
 1. [ ] Implement the immediate-mode frame loop that forwards mouse, keyboard, and drag-and-drop events to the Lua application layer.
@@ -105,7 +114,7 @@ Done: longest-path rank solver in Lua; centered, scrollable Flow view with compa
 
 * [[FlowNotebook]] and Progressive Disclosure
 Make Flow feel like a notebook: read a short explanation, inspect inputs, run code, and see its results nearby. Keep Canvas and Flow as views of the same Lua-owned document; the dependency graph, committed revisions and explicit `inputs` remain authoritative. Display order must not introduce a shared mutable notebook kernel or silently change what code reads. Build the first four tasks as a usable slice before adding more controls.
-Build order for the analyst workflow: 15 (layout fix), 1–3, then the bridge slice 16–18 and 21, then 20 and 22 (the parts that make it feel easy), then the rest. Measure it by one question: can someone who has never seen Starlark take the example bridge from ✗ to ✓ in ten minutes?
+Build order for the analyst workflow: 15 (layout fix, done), 1–3, then the bridge slice 16–18 and 21, then 20 and 22 (the parts that make it feel easy), then the rest. Measure it by one question: can someone who has never seen Starlark take the example bridge from ✗ to ✓ in ten minutes?
 
 Core reading and running:
 1. [ ] Project the existing blocks into notebook sections in dependency order: input tables and notes, a Code cell, then its derived outputs. Keep independent branches recognizable. A shared input or output still has one underlying block; references elsewhere jump to it rather than creating another editable copy. Define a stable fallback for unconnected blocks.
@@ -127,7 +136,7 @@ Editing and safety:
 
 Have → Want bridge (the analyst workflow, see `spec.md` §7 "Bridge"):
 The goal: an analyst sees their starting data at the top and the result they expect at the bottom, and adds small steps in between until the bottom says ✓. Each step shows its result right under it, and the page always says how far the last result is from the Want and what to try next.
-15. [ ] Fix the Flow card layout first: in the `--demo` screenshot, card contents are squeezed into a narrow strip at the right edge, and egui reports "First use of ScrollArea ID" / "widget ID" clashes. Give every card's scroll areas and widgets IDs salted with the block ID, and lay content out at the card's full width.
+15. [x] Fix the Flow card layout first: in the `--demo` screenshot, card contents are squeezed into a narrow strip at the right edge, and egui reports "First use of ScrollArea ID" / "widget ID" clashes. Give every card's scroll areas and widgets IDs salted with the block ID, and lay content out at the card's full width. Done: Flow cards now use `allocate_ui_with_layout` with fixed width, `push_id` with block ID for all inner widgets, and ScrollArea salts include block ID via `render_block_content` and `render_code_footer`.
 16. [ ] Add **New bridge** (File menu and empty-canvas hint): pick or drop a Have table and a Want table (or type them), and get a Flow page with the Have pinned at the top, the Want pinned at the bottom, and one empty step between them. Store it as an Example plus an ordered list of steps (`spec.md` §7).
 17. [ ] Pair the last step's output with the Want automatically and visibly ("Compared with: Expected totals"), and keep the pairing when steps are added, removed or reordered. Stored explicitly, never inferred from hashes.
 18. [ ] Add a goal bar pinned to the bottom of the page: `✗ 2 of 4 columns · 5 of 6 rows · 83% of cells match`, turning into `✓ Matches Expected totals`. Click it to open the diff (Have/Want tasks 7–9).
@@ -142,7 +151,7 @@ The goal: an analyst sees their starting data at the top and the result they exp
 27. [ ] Make the steps read like a recipe: each step's title is editable and defaults to what its form does ("Keep rows where status = paid"); the outline (task 8) lists them, so the page doubles as documentation of the transformation.
 
 Validation:
-13. [ ] Add tests for branching, shared inputs, multiple outputs, unconnected blocks and Examples, including edits and runs across Canvas/Flow switches. Check that no block is duplicated, no saved position or dependency changes, and drafts and stale/error states remain correct.
+13. [ ] Add tests for branching, shared inputs, multiple outputs, unconnected blocks and Examples, including edits and runs across Canvas/Flow switches. Check that no block is duplicated, no saved position or dependency changes, and drafts and stale/error states remain correct. (Done: e2e test `the_exercise_is_fixed_in_flow_and_survives_reopening` — fail, fix, commit and run in Flow, switch back, reopen from disk; flow order has no duplicates, positions unchanged, draft cleared. Open: branching, shared inputs, multiple outputs, Examples.)
 14. [ ] Test long notebooks and 10,000-row tables for bounded rendering and responsiveness, using the existing stress-test budget. Add screenshot and keyboard tests at narrow and wide window sizes and at 67%, 100% and 200% UI scale; include a first-use walkthrough and an error state to check that the essential next action is obvious.
 28. [ ] Add a bridge to the example canvas (orders → expected line totals, starting with one empty step) and a test that applies the suggested steps from task 20 in order and ends with ✓. Use it in the `--demo` scenario and for a hallway usability test with someone who does not code: note where they hesitate.
 

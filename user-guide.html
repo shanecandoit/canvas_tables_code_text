@@ -113,6 +113,22 @@
   }
   .tip strong { color: var(--primary-dark); }
   .verified { color: var(--ok); font-weight: 600; }
+  figure.shot {
+    margin: 16px 0;
+  }
+  figure.shot img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  figure.shot figcaption {
+    color: var(--muted);
+    font-size: 13px;
+    margin-top: 6px;
+    text-align: center;
+  }
   footer {
     text-align: center;
     color: var(--muted);
@@ -178,6 +194,11 @@
   <p>Try this first: press the pencil button on the <strong>Orders</strong> table,
   change a quantity, and commit with <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. The Code
   blocks that read Orders turn “out of date” until you run them again.</p>
+  <figure class="shot">
+    <img src="screenshots/guide-canvas-view.png" alt="The example canvas in Canvas view, showing three note blocks, an Orders table, a Code block, and the verified derived tables">
+    <figcaption>The example canvas in Canvas view: notes, source tables, Code blocks,
+    and verified derived tables.</figcaption>
+  </figure>
 </section>
 
 <section id="blocks">
@@ -233,6 +254,10 @@
   order with one grid gap (Canvas view), <strong>Fit all</strong> zooms the view to
   show every block, <strong>Actual size</strong> returns blocks to full size, and
   <strong>Screenshot</strong> saves a PNG to <code>screenshots/</code>.</p>
+  <figure class="shot">
+    <img src="screenshots/guide-flow-view.png" alt="The Flow view, with blocks ordered top to bottom by dependency and connected by arrows">
+    <figcaption>Flow view: blocks ordered top to bottom by dependency.</figcaption>
+  </figure>
 </section>
 
 <section id="editing">
@@ -324,6 +349,11 @@
   <p>Mouse: drag a title bar to move a block; drag the grip to resize; scroll or
   middle-drag to pan; drag the blue origin handle to pan; drop files anywhere on the
   canvas to import them.</p>
+  <figure class="shot">
+    <img src="screenshots/guide-uiscale-110.png" alt="The canvas with UI scale set to 110%, showing larger text and controls">
+    <figcaption>UI scale at 110% — text and controls grow while the layout stays the
+    same.</figcaption>
+  </figure>
 </section>
 
 <section id="saving">

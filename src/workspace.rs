@@ -1195,6 +1195,111 @@ mod tests {
         assert!(!harness.snapshot().flow_mode);
     }
 
+    /// End-to-end analyst loop: the example's exercise fails, is fixed and
+    /// run in Flow view, and the fix survives switching back to Canvas and
+    /// reopening the folder, without moving any saved position or
+    /// duplicating a block in the flow order.
+    #[test]
+    fn the_exercise_is_fixed_in_flow_and_survives_reopening() {
+        let fixed = "def transform(inputs):\n    rows = []\n    for row in inputs.orders.rows:\n        rows.append([row[\"customer\"], row[\"qty\"]])\n    return table(columns=[\"customer\", \"qty\"], rows=rows)";
+        let folder = TempWorkspace::new();
+        let positions;
+        let fixed_hash;
+        {
+            let mut workspace = Workspace::open(folder.path(), Start::Example).unwrap();
+            workspace.wait_for_runs(WAIT).unwrap();
+            let before = workspace.snapshot().unwrap();
+            let exercise = before
+                .blocks
+                .iter()
+                .find(|b| b.title.as_deref() == Some("Exercise: fix me"))
+                .unwrap();
+            positions = before
+                .blocks
+                .iter()
+                .map(|b| (b.id, b.pos))
+                .collect::<Vec<_>>();
+
+            // The exercise fails on its wrong column name.
+            workspace.apply(&[Msg::RunCode(exercise.id)]).unwrap();
+            workspace.wait_for_runs(WAIT).unwrap();
+            let failed = workspace.snapshot().unwrap();
+            let run = failed
+                .blocks
+                .iter()
+                .find(|b| b.id == exercise.id)
+                .unwrap()
+                .run
+                .clone()
+                .unwrap();
+            assert_eq!(run.status, RunStatus::Error);
+            assert!(run.message.as_deref().unwrap().contains("quantity"));
+
+            // Fix it in Flow: edit, commit, run, all on the same block.
+            workspace.apply(&[Msg::SetFlowMode(true)]).unwrap();
+            workspace
+                .apply(&[
+                    Msg::BeginEdit(exercise.id),
+                    Msg::SetDraft {
+                        id: exercise.id,
+                        content: BlockContent::Code(fixed.into()),
+                    },
+                    Msg::CommitEdit(exercise.id),
+                    Msg::RunCode(exercise.id),
+                ])
+                .unwrap();
+            workspace.wait_for_runs(WAIT).unwrap();
+            let flow = workspace.snapshot().unwrap();
+            assert!(flow.flow_mode);
+            let fixed_block = flow.blocks.iter().find(|b| b.id == exercise.id).unwrap();
+            assert_eq!(fixed_block.run.as_ref().unwrap().status, RunStatus::Ok);
+            assert!(fixed_block.draft.is_none());
+            fixed_hash = fixed_block.head_sha256.clone();
+
+            // Every visible block appears exactly once in the flow order,
+            // and no saved canvas position moved.
+            let mut order = flow.flow_order.clone();
+            order.sort_unstable();
+            order.dedup();
+            assert_eq!(order.len(), flow.flow_order.len());
+            assert_eq!(
+                order.len(),
+                flow.blocks.iter().filter(|b| !b.hidden).count()
+            );
+            for (id, pos) in &positions {
+                assert_eq!(flow.blocks.iter().find(|b| b.id == *id).unwrap().pos, *pos);
+            }
+
+            // Back to Canvas: same document, same result, positions intact.
+            workspace.apply(&[Msg::SetFlowMode(false)]).unwrap();
+            let canvas = workspace.snapshot().unwrap();
+            assert!(!canvas.flow_mode);
+            let exercise = canvas.blocks.iter().find(|b| b.id == exercise.id).unwrap();
+            assert_eq!(exercise.run.as_ref().unwrap().status, RunStatus::Ok);
+            for (id, pos) in &positions {
+                assert_eq!(
+                    canvas.blocks.iter().find(|b| b.id == *id).unwrap().pos,
+                    *pos
+                );
+            }
+            // The workspace finishes its debounced writes when dropped.
+        }
+        let restored = Workspace::open(folder.path(), Start::Example).unwrap();
+        let snapshot = restored.snapshot().unwrap();
+        let exercise = snapshot
+            .blocks
+            .iter()
+            .find(|b| b.title.as_deref() == Some("Exercise: fix me"))
+            .unwrap();
+        assert_eq!(exercise.head_sha256, fixed_hash);
+        for (id, pos) in &positions {
+            assert_eq!(
+                snapshot.blocks.iter().find(|b| b.id == *id).unwrap().pos,
+                *pos
+            );
+        }
+    }
+
     /// Every starter runs as inserted, on number-and-text tables and on
     /// text-only tables.
     #[test]
