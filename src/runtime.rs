@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value as JsonValue;
 use starlark::environment::{GlobalsBuilder, LibraryExtension, Module};
@@ -14,6 +15,8 @@ use uuid::Uuid;
 use crate::canonical::{Sha256Hash, content_hash};
 use crate::cas::{BlockKind, BlockPayload, Cas, CasObject, TableCell};
 
+/// The output name of a transform that returns a single table.
+pub const RESULT_BINDING: &str = "result";
 const MAX_TICKS: u64 = 500_000;
 const MAX_HEAP_BYTES: usize = 64 * 1024 * 1024;
 /// Transforms are flat pipelines (recursion is rejected before evaluation),
@@ -103,6 +106,8 @@ pub struct ExecutionOutcome {
     pub request_id: u64,
     pub cache_key: Option<Sha256Hash>,
     pub cache_hit: bool,
+    /// Time spent evaluating; zero for cache hits and failed preparation.
+    pub elapsed: Duration,
     pub outputs: BTreeMap<String, CommittedOutput>,
     pub error: Option<String>,
 }
@@ -226,6 +231,7 @@ fn run_job(
         .lock()
         .ok()
         .and_then(|guard| guard.get(&cache_key).cloned());
+    let started = Instant::now();
     let (payloads, cache_hit) = match cached {
         Some(payloads) => (payloads, true),
         None => match evaluate_job(&job) {
@@ -235,16 +241,21 @@ fn run_job(
                 }
                 (payloads, false)
             }
-            Err(error) => return failed(request_id, Some(cache_key), error),
+            Err(error) => {
+                let mut outcome = failed(request_id, Some(cache_key), error);
+                outcome.elapsed = started.elapsed();
+                return outcome;
+            }
         },
     };
-
-    let target_assignments = match assign_targets(payloads, &job.targets) {
-        Ok(assignments) => assignments,
-        Err(error) => return failed(request_id, Some(cache_key), error),
+    let elapsed = if cache_hit {
+        Duration::ZERO
+    } else {
+        started.elapsed()
     };
+
     let mut outputs = BTreeMap::new();
-    for (binding, target, payload) in target_assignments {
+    for (binding, target, payload) in assign_targets(payloads, &job.targets) {
         let sha256 = match content_hash(&payload) {
             Ok(hash) => hash,
             Err(error) => return failed(request_id, Some(cache_key), error.to_string()),
@@ -275,6 +286,7 @@ fn run_job(
         request_id,
         cache_key: Some(cache_key),
         cache_hit,
+        elapsed,
         outputs,
         error: None,
     }
@@ -285,37 +297,33 @@ fn failed(request_id: u64, cache_key: Option<Sha256Hash>, error: String) -> Exec
         request_id,
         cache_key,
         cache_hit: false,
+        elapsed: Duration::ZERO,
         outputs: BTreeMap::new(),
         error: Some(error),
     }
 }
 
+/// Pair each returned table with the output block of the same binding. A
+/// binding without a block yet gets a fresh identity with no parent; the
+/// Lua document places a block for it. Connected outputs the transform did
+/// not return are left alone, and Lua tells the user about them.
 fn assign_targets(
-    mut payloads: BTreeMap<String, BlockPayload>,
+    payloads: BTreeMap<String, BlockPayload>,
     targets: &BTreeMap<String, OutputTarget>,
-) -> Result<Vec<TargetedPayload>, String> {
-    if payloads.len() == 1 && !payloads.contains_key("default") && targets.len() == 1 {
-        let (binding, payload) = payloads.pop_first().expect("one payload exists");
-        let (target_binding, target) = targets.iter().next().expect("one target exists");
-        let _ = binding;
-        return Ok(vec![(target_binding.clone(), target.clone(), payload)]);
-    }
-    if payloads.contains_key("default") && targets.len() == 1 && !targets.contains_key("default") {
-        let (_, payload) = payloads.pop_first().expect("default payload exists");
-        let (binding, target) = targets.iter().next().expect("one target exists");
-        return Ok(vec![(binding.clone(), target.clone(), payload)]);
-    }
-    let mut assigned = Vec::new();
-    for (binding, payload) in payloads {
-        let target = targets
-            .get(&binding)
-            .ok_or_else(|| format!("no output block is connected for binding '{binding}'"))?;
-        assigned.push((binding, target.clone(), payload));
-    }
-    if assigned.len() != targets.len() {
-        return Err("the transform did not return every connected output binding".into());
-    }
-    Ok(assigned)
+) -> Vec<TargetedPayload> {
+    payloads
+        .into_iter()
+        .map(|(binding, payload)| {
+            let target = targets
+                .get(&binding)
+                .cloned()
+                .unwrap_or_else(|| OutputTarget {
+                    uuid: Uuid::now_v7(),
+                    parent_sha256: None,
+                });
+            (binding, target, payload)
+        })
+        .collect()
 }
 
 fn evaluate_job(job: &ExecutionJob) -> Result<BTreeMap<String, BlockPayload>, String> {
@@ -453,7 +461,7 @@ fn cell_expr(cell: &TableCell) -> Result<String, String> {
 fn parse_outputs(value: JsonValue) -> Result<BTreeMap<String, BlockPayload>, String> {
     let mut outputs = BTreeMap::new();
     if is_table_value(&value) {
-        outputs.insert("default".into(), parse_table(value)?);
+        outputs.insert(RESULT_BINDING.into(), parse_table(value)?);
     } else {
         let object = value.as_object().ok_or_else(|| {
             "transform must return a table or a mapping of output tables".to_owned()
@@ -583,7 +591,7 @@ mod tests {
         )
         .unwrap();
         let output = evaluate_job(&job).unwrap();
-        let BlockPayload::Table { rows, .. } = &output["default"] else {
+        let BlockPayload::Table { rows, .. } = &output[RESULT_BINDING] else {
             panic!("expected output table");
         };
         assert_eq!(
@@ -645,6 +653,27 @@ mod tests {
         let job = job_with_source("def transformer(inputs):\n    return None");
         let error = evaluate_job(&job).unwrap_err();
         assert!(error.contains("def transform(inputs)"), "{error}");
+    }
+
+    #[test]
+    fn returned_tables_without_an_output_block_get_fresh_identities() {
+        let mut job = job_with_source(
+            "def transform(inputs):\n    rows = inputs.orders.rows\n    return {\n        \"large\": table(columns=[\"qty\"], rows=[[r[\"qty\"]] for r in rows if r[\"qty\"] > 2]),\n        \"small\": table(columns=[\"qty\"], rows=[[r[\"qty\"]] for r in rows if r[\"qty\"] <= 2]),\n    }",
+        );
+        let existing = Uuid::now_v7();
+        job.targets.insert(
+            "large".into(),
+            OutputTarget {
+                uuid: existing,
+                parent_sha256: None,
+            },
+        );
+        let assigned = assign_targets(evaluate_job(&job).unwrap(), &job.targets);
+        let bindings: Vec<&str> = assigned.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(bindings, ["large", "small"]);
+        assert_eq!(assigned[0].1.uuid, existing);
+        assert_ne!(assigned[1].1.uuid, existing);
+        assert!(assigned[1].1.parent_sha256.is_none());
     }
 
     #[test]

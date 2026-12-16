@@ -32,6 +32,15 @@ pub struct LuaStateEngine {
     lua: Lua,
 }
 
+/// What a new document holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// The sample canvas from `lua/example.lua`, with its runs queued.
+    Example,
+    /// An empty canvas.
+    Blank,
+}
+
 /// A Code block run queued by the Lua reducer. It names committed objects
 /// by hash; the worker reads them, so drafts can never leak into a run.
 #[derive(Clone, Debug, Deserialize)]
@@ -61,8 +70,19 @@ pub struct RunTargetRef {
 }
 
 impl LuaStateEngine {
-    pub fn new(store: Arc<ObjectStore>) -> LuaResult<Self> {
+    pub fn new(store: Arc<ObjectStore>, start: Start) -> LuaResult<Self> {
         let lua = Lua::new();
+
+        // `require("example")` and `require("snippets")` load the embedded
+        // sources; error messages name the files, such as `lua/app.lua:42:`.
+        let preload: Table = lua.globals().get::<Table>("package")?.get("preload")?;
+        for (name, source) in LUA_MODULES {
+            let chunk = lua
+                .load(source)
+                .set_name(format!("@lua/{name}.lua"))
+                .into_function()?;
+            preload.set(name, chunk)?;
+        }
 
         // Register Rust-owned effects and persistence services.
         lua.globals()
@@ -81,9 +101,11 @@ impl LuaStateEngine {
         lua.globals()
             .set("manifest", lua.create_userdata(manifest)?)?;
 
-        lua.load(LUA_APP_SCRIPT).exec()?;
+        lua.load(LUA_APP_SCRIPT).set_name("@lua/app.lua").exec()?;
+        let options = lua.create_table()?;
+        options.set("example", start == Start::Example)?;
         let initialize: Function = lua.globals().get("initialize")?;
-        initialize.call::<()>(())?;
+        initialize.call::<()>(options)?;
         Ok(Self { lua })
     }
 
@@ -167,6 +189,15 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("code_id", *code_id)?;
             table.set("table_id", *table_id)?;
         }
+        Msg::InsertSnippet { code_id, snippet } => {
+            table.set("type", "insert_snippet")?;
+            table.set("id", *code_id)?;
+            table.set("snippet", snippet.as_str())?;
+        }
+        Msg::ScaleUi(step) => {
+            table.set("type", "scale_ui")?;
+            table.set("step", *step)?;
+        }
         Msg::RunFinished(result) => {
             table.set("type", "run_finished")?;
             table.set("id", result.code_id)?;
@@ -174,6 +205,7 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
                 table.set("error", error.as_str())?;
             }
             table.set("cache_hit", result.cache_hit)?;
+            table.set("elapsed_ms", result.elapsed_ms)?;
             table.set("outputs", lua.to_value(&result.outputs)?)?;
         }
         Msg::BringToFront(id) => {
@@ -246,6 +278,11 @@ fn content_value(lua: &Lua, content: &BlockContent) -> LuaResult<Table> {
 
 /// Lua source is stored separately and embedded into the binary at compile time.
 const LUA_APP_SCRIPT: &str = include_str!("../lua/app.lua");
+/// Modules `app.lua` loads with `require`.
+const LUA_MODULES: [(&str, &str); 2] = [
+    ("example", include_str!("../lua/example.lua")),
+    ("snippets", include_str!("../lua/snippets.lua")),
+];
 
 /// Lua's handle on the object store.
 struct StoreHandle(Arc<ObjectStore>);
@@ -383,7 +420,7 @@ impl UserData for Sha256Hash {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::BlockContent;
+    use crate::app::{BlockContent, CanvasBlock, RunStatus, TableData, Tone};
     use crate::cas::BlockKind;
     use crate::test_support::TempWorkspace;
     use egui::Vec2;
@@ -402,36 +439,55 @@ mod tests {
         }
     }
 
-    fn test_engine() -> Harness {
+    impl Harness {
+        fn block(&self, id: u64) -> CanvasBlock {
+            self.snapshot()
+                .unwrap()
+                .blocks
+                .into_iter()
+                .find(|block| block.id == id)
+                .unwrap()
+        }
+
+        fn titled(&self, title: &str) -> CanvasBlock {
+            self.snapshot()
+                .unwrap()
+                .blocks
+                .into_iter()
+                .find(|block| block.title.as_deref() == Some(title))
+                .unwrap_or_else(|| panic!("no block titled {title}"))
+        }
+    }
+
+    fn engine_with(start: Start) -> Harness {
         let folder = TempWorkspace::new();
         let store = Arc::new(ObjectStore::open(folder.path()).unwrap());
         Harness {
-            engine: LuaStateEngine::new(store).unwrap(),
+            engine: LuaStateEngine::new(store, start).unwrap(),
             _folder: folder,
         }
+    }
+
+    fn test_engine() -> Harness {
+        engine_with(Start::Blank)
     }
 
     #[test]
     fn drag_message_moves_block_through_lua_snapshot() {
         let engine = test_engine();
-        let before = engine.snapshot().unwrap();
-        let original = before
-            .blocks
-            .iter()
-            .find(|block| block.id == 2)
-            .unwrap()
-            .pos;
+        engine
+            .apply_messages(&[Msg::AddBlock(BlockKind::Text)])
+            .unwrap();
+        let original = engine.block(1).pos;
 
         engine
             .apply_messages(&[Msg::DragBlock {
-                id: 2,
+                id: 1,
                 delta: Vec2::new(80.0, 40.0),
             }])
             .unwrap();
 
-        let after = engine.snapshot().unwrap();
-        let moved = after.blocks.iter().find(|block| block.id == 2).unwrap().pos;
-        assert_eq!(moved, original + Vec2::new(80.0, 40.0));
+        assert_eq!(engine.block(1).pos, original + Vec2::new(80.0, 40.0));
     }
 
     #[test]
@@ -442,31 +498,36 @@ mod tests {
             .apply_messages(&[Msg::AddBlock(BlockKind::Text)])
             .unwrap();
         let created = engine.snapshot().unwrap();
-        assert_eq!(created.blocks.len(), 4);
-        let block = created.blocks.iter().find(|block| block.id == 4).unwrap();
+        assert_eq!(created.blocks.len(), 1);
+        let block = engine.block(1);
         assert_eq!(block.content, BlockContent::Text(String::new()));
+        assert!(
+            block.label.starts_with("Text #1 · note · "),
+            "{}",
+            block.label
+        );
 
         engine
             .apply_messages(&[
-                Msg::BeginEdit(4),
+                Msg::BeginEdit(1),
                 Msg::SetDraft {
-                    id: 4,
+                    id: 1,
                     content: BlockContent::Text("discard this draft".to_owned()),
                 },
             ])
             .unwrap();
-        let editing = engine.snapshot().unwrap();
-        let block = editing.blocks.iter().find(|block| block.id == 4).unwrap();
+        let block = engine.block(1);
         assert!(block.edit_mode);
+        assert_eq!(block.label, "Text #1 · editing");
         assert_eq!(block.content, BlockContent::Text(String::new()));
         assert_eq!(
             block.draft,
             Some(BlockContent::Text("discard this draft".to_owned()))
         );
 
-        engine.apply_messages(&[Msg::DiscardEdit(4)]).unwrap();
+        engine.apply_messages(&[Msg::DiscardEdit(1)]).unwrap();
         let discarded = engine.snapshot().unwrap();
-        let block = discarded.blocks.iter().find(|block| block.id == 4).unwrap();
+        let block = engine.block(1);
         assert!(!block.edit_mode);
         assert!(block.draft.is_none());
         assert_eq!(block.content, BlockContent::Text(String::new()));
@@ -474,17 +535,17 @@ mod tests {
         let original_camera = discarded.camera.offset;
         engine
             .apply_messages(&[
-                Msg::BeginEdit(4),
+                Msg::BeginEdit(1),
                 Msg::SetDraft {
-                    id: 4,
+                    id: 1,
                     content: BlockContent::Text("keep this draft".to_owned()),
                 },
-                Msg::CommitEdit(4),
+                Msg::CommitEdit(1),
                 Msg::PanBy(Vec2::new(24.0, -12.0)),
             ])
             .unwrap();
         let committed = engine.snapshot().unwrap();
-        let block = committed.blocks.iter().find(|block| block.id == 4).unwrap();
+        let block = engine.block(1);
         assert!(!block.edit_mode);
         assert!(block.draft.is_none());
         assert_eq!(
@@ -504,9 +565,11 @@ mod tests {
             .apply_messages(&[Msg::AddBlock(BlockKind::Code)])
             .unwrap();
 
-        let created = engine.snapshot().unwrap();
-        let block = created.blocks.iter().find(|block| block.id == 4).unwrap();
+        let block = engine.block(1);
         assert_eq!(block.kind, BlockKind::Code);
+        let run = block.run.as_ref().unwrap();
+        assert_eq!(run.status, RunStatus::Idle);
+        assert_eq!(run.label, "not run yet");
         let BlockContent::Code(initial_source) = &block.content else {
             panic!("code blocks should contain code content");
         };
@@ -516,26 +579,195 @@ mod tests {
             "def transform(inputs):\n    return table(columns=[\"answer\"], rows=[[42]])";
         engine
             .apply_messages(&[
-                Msg::BeginEdit(4),
+                Msg::BeginEdit(1),
                 Msg::SetDraft {
-                    id: 4,
+                    id: 1,
                     content: BlockContent::Code(edited_source.to_owned()),
                 },
             ])
             .unwrap();
-        let editing = engine.snapshot().unwrap();
-        let block = editing.blocks.iter().find(|block| block.id == 4).unwrap();
+        let block = engine.block(1);
         assert!(matches!(&block.content, BlockContent::Code(source) if source == initial_source));
         assert_eq!(
             block.draft,
             Some(BlockContent::Code(edited_source.to_owned()))
         );
 
-        engine.apply_messages(&[Msg::CommitEdit(4)]).unwrap();
-        let committed = engine.snapshot().unwrap();
-        let block = committed.blocks.iter().find(|block| block.id == 4).unwrap();
+        engine.apply_messages(&[Msg::CommitEdit(1)]).unwrap();
+        let block = engine.block(1);
         assert_eq!(block.content, BlockContent::Code(edited_source.to_owned()));
         assert!(block.draft.is_none());
         assert!(!block.edit_mode);
+    }
+
+    #[test]
+    fn the_example_names_inputs_after_table_titles_and_queues_its_runs() {
+        let engine = engine_with(Start::Example);
+        let snapshot = engine.snapshot().unwrap();
+        assert_eq!(snapshot.blocks.len(), 10);
+
+        let revenue = engine.titled("Revenue by category");
+        assert!(revenue.label.starts_with("Code #"), "{}", revenue.label);
+        assert!(revenue.label.contains("Revenue by category · transform · "));
+        let bindings: Vec<&str> = snapshot
+            .arrows
+            .iter()
+            .filter(|arrow| arrow.to == revenue.id)
+            .map(|arrow| arrow.binding.as_str())
+            .collect();
+        assert_eq!(bindings, ["orders", "products"]);
+        assert_eq!(
+            revenue.input_strip[0],
+            "inputs.orders · 6 rows · order_id, customer, sku, qty, unit_price"
+        );
+        assert_eq!(
+            revenue.input_strip[1],
+            "inputs.products · 3 rows · sku, name, category"
+        );
+
+        // Runs wait for the workspace to dispatch them; the exercise is left
+        // for the user to run.
+        assert_eq!(revenue.run.unwrap().status, RunStatus::Running);
+        let exercise = engine.titled("Exercise: fix me");
+        assert_eq!(exercise.run.unwrap().status, RunStatus::Idle);
+        let requests = engine.take_run_requests().unwrap();
+        assert_eq!(requests.len(), 3);
+
+        let want = engine.titled("Expected line totals");
+        let badge = want.badge.unwrap();
+        assert_eq!(
+            (badge.text.as_str(), badge.tone),
+            ("no match yet", Tone::Warn)
+        );
+    }
+
+    #[test]
+    fn the_inputs_menu_and_strip_follow_the_connected_tables() {
+        let engine = engine_with(Start::Example);
+        let orders = engine.titled("Orders").id;
+        let exercise = engine.titled("Exercise: fix me").id;
+        let products = engine.titled("Products").id;
+        engine
+            .apply_messages(&[Msg::ToggleInput {
+                code_id: exercise,
+                table_id: products,
+            }])
+            .unwrap();
+        let choices = engine.block(exercise).input_choices;
+        let orders_choice = choices.iter().find(|c| c.table_id == orders).unwrap();
+        assert!(orders_choice.checked);
+        assert_eq!(
+            orders_choice.label,
+            format!("Table #{orders} Orders  →  inputs.orders")
+        );
+        let products_choice = choices.iter().find(|c| c.table_id == products).unwrap();
+        assert!(products_choice.checked && products_choice.enabled);
+
+        // Untitled tables are named after their id.
+        engine
+            .apply_messages(&[Msg::AddBlock(BlockKind::Table)])
+            .unwrap();
+        let untitled = engine.snapshot().unwrap().blocks.len() as u64;
+        engine
+            .apply_messages(&[Msg::ToggleInput {
+                code_id: exercise,
+                table_id: untitled,
+            }])
+            .unwrap();
+        let strip = engine.block(exercise).input_strip;
+        let expected = format!("inputs.table_{untitled} · 1 row · column_1");
+        assert!(strip[2].starts_with(&expected), "{strip:?}");
+    }
+
+    #[test]
+    fn starters_use_the_connected_tables_and_their_columns() {
+        let engine = test_engine();
+        engine
+            .apply_messages(&[
+                Msg::AddBlock(BlockKind::Table),
+                Msg::BeginEdit(1),
+                Msg::SetDraft {
+                    id: 1,
+                    content: BlockContent::Table(TableData {
+                        columns: vec!["customer".into(), "qty".into()],
+                        rows: vec![
+                            vec!["Ana".into(), "4".into()],
+                            vec!["Ben".into(), "2".into()],
+                        ],
+                    }),
+                },
+                Msg::CommitEdit(1),
+                Msg::AddBlock(BlockKind::Code),
+                Msg::ToggleInput {
+                    code_id: 2,
+                    table_id: 1,
+                },
+                Msg::InsertSnippet {
+                    code_id: 2,
+                    snippet: "group".into(),
+                },
+            ])
+            .unwrap();
+        let code = engine.block(2);
+        assert!(code.edit_mode, "a starter opens the editor");
+        let Some(BlockContent::Code(source)) = &code.draft else {
+            panic!("expected a code draft");
+        };
+        assert!(
+            source.contains("for row in inputs.table_1.rows:"),
+            "{source}"
+        );
+        assert!(source.contains("key = row[\"customer\"]"), "{source}");
+        assert!(source.contains("+ row[\"qty\"]"), "{source}");
+        assert!(!source.contains("# Example names"), "{source}");
+        let BlockContent::Code(committed) = &code.content else {
+            unreachable!()
+        };
+        assert!(committed.contains("return table(columns=[], rows=[])"));
+
+        // With no inputs, a starter uses example names and says so.
+        engine
+            .apply_messages(&[
+                Msg::AddBlock(BlockKind::Code),
+                Msg::InsertSnippet {
+                    code_id: 3,
+                    snippet: "join".into(),
+                },
+            ])
+            .unwrap();
+        let Some(BlockContent::Code(source)) = engine.block(3).draft else {
+            panic!("expected a code draft");
+        };
+        assert!(
+            source.starts_with("# Example names: tick two tables"),
+            "{source}"
+        );
+        assert!(source.contains("left = inputs.orders"), "{source}");
+        assert!(source.contains("by_key[row[\"sku\"]] = row"), "{source}");
+
+        let menu: Vec<String> = engine
+            .snapshot()
+            .unwrap()
+            .snippets
+            .into_iter()
+            .map(|snippet| snippet.id)
+            .collect();
+        assert_eq!(menu, ["filter", "compute", "group", "join", "split"]);
+    }
+
+    #[test]
+    fn ui_scale_steps_between_presets_and_resets() {
+        let engine = test_engine();
+        assert_eq!(engine.snapshot().unwrap().ui_scale_label, "100%");
+        engine.apply_messages(&[Msg::ScaleUi(1)]).unwrap();
+        let snapshot = engine.snapshot().unwrap();
+        assert!((snapshot.ui_scale - 1.1).abs() < 1e-6);
+        assert_eq!(snapshot.ui_scale_label, "110%");
+        engine
+            .apply_messages(&(0..20).map(|_| Msg::ScaleUi(-1)).collect::<Vec<_>>())
+            .unwrap();
+        assert_eq!(engine.snapshot().unwrap().ui_scale_label, "67%");
+        engine.apply_messages(&[Msg::ScaleUi(0)]).unwrap();
+        assert_eq!(engine.snapshot().unwrap().ui_scale_label, "100%");
     }
 }

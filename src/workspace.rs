@@ -14,7 +14,7 @@ use crate::app::{Msg, RenderSnapshot, RunOutput, RunResult};
 use crate::canonical::Sha256Hash;
 use crate::cas::BlockPayload;
 use crate::content::content_from_payload;
-use crate::lua::{LuaStateEngine, RunRequest};
+use crate::lua::{LuaStateEngine, RunRequest, Start};
 use crate::runtime::{ExecutionJob, ExecutionOutcome, InputTable, OutputTarget, StarlarkWorker};
 use crate::store::ObjectStore;
 
@@ -31,12 +31,15 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Open a workspace whose objects live in `root/.objects/`.
-    pub fn open(root: impl AsRef<Path>) -> Result<Self, String> {
+    /// Open a workspace whose objects live in `root/.objects/`. The document
+    /// starts as the example canvas or blank; the example queues its runs,
+    /// which start on the first `apply`.
+    pub fn open(root: impl AsRef<Path>, start: Start) -> Result<Self, String> {
         let store = Arc::new(
             ObjectStore::open(root).map_err(|error| format!("could not open .objects: {error}"))?,
         );
-        let lua = LuaStateEngine::new(Arc::clone(&store)).map_err(|error| error.to_string())?;
+        let lua =
+            LuaStateEngine::new(Arc::clone(&store), start).map_err(|error| error.to_string())?;
         let worker = StarlarkWorker::new(store.cas(), STARLARK_WORKERS);
         Ok(Self {
             lua,
@@ -131,10 +134,12 @@ impl Workspace {
             code_id,
             error: outcome.error,
             cache_hit: outcome.cache_hit,
+            elapsed_ms: outcome.elapsed.as_secs_f64() * 1000.0,
             outputs: outcome
                 .outputs
-                .into_values()
-                .map(|output| RunOutput {
+                .into_iter()
+                .map(|(binding, output)| RunOutput {
+                    binding,
                     uuid: output.uuid.to_string(),
                     sha256: output.sha256.as_hex().to_owned(),
                     content: content_from_payload(&output.payload),
@@ -166,6 +171,7 @@ fn failed_run(code_id: u64, error: &str) -> RunResult {
         code_id,
         error: Some(error.to_owned()),
         cache_hit: false,
+        elapsed_ms: 0.0,
         outputs: Vec::new(),
     }
 }
@@ -213,14 +219,19 @@ fn parse_hash(hex: &str) -> Result<Sha256Hash, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{BlockContent, CanvasBlock, RunStatus, TableData};
+    use crate::app::{BlockContent, CanvasBlock, RunState, RunStatus, TableData, Tone};
     use crate::cas::{BlockKind, TableCell};
     use crate::manifest::BlockRole;
     use crate::test_support::TempWorkspace;
 
     const WAIT: Duration = Duration::from_secs(10);
-    const SEEDED_TABLE: u64 = 3;
-    const LINE_TOTALS: &str = "def transform(inputs):\n    rows = []\n    for row in inputs.table_3.rows:\n        rows.append([row[\"sku\"], row[\"qty\"] * row[\"price\"]])\n    return table(columns=[\"sku\", \"total\"], rows=rows)";
+
+    /// Line totals for the table made by `Harness::orders`.
+    fn line_totals(table_id: u64) -> String {
+        format!(
+            "def transform(inputs):\n    rows = []\n    for row in inputs.table_{table_id}.rows:\n        rows.append([row[\"sku\"], row[\"qty\"] * row[\"price\"]])\n    return table(columns=[\"sku\", \"total\"], rows=rows)"
+        )
+    }
 
     /// Fields drop in order: the workspace finishes writing before its
     /// folder is removed.
@@ -231,8 +242,12 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
+            Self::open(Start::Blank)
+        }
+
+        fn open(start: Start) -> Self {
             let folder = TempWorkspace::new();
-            let workspace = Workspace::open(folder.path()).unwrap();
+            let workspace = Workspace::open(folder.path(), start).unwrap();
             Self { workspace, folder }
         }
 
@@ -240,29 +255,68 @@ mod tests {
             self.workspace.apply(&messages).unwrap();
         }
 
+        fn snapshot(&self) -> RenderSnapshot {
+            self.workspace.snapshot().unwrap()
+        }
+
         fn block(&self, id: u64) -> CanvasBlock {
-            self.workspace
-                .snapshot()
-                .unwrap()
+            self.snapshot()
                 .blocks
                 .into_iter()
                 .find(|block| block.id == id)
                 .unwrap()
         }
 
+        fn titled(&self, title: &str) -> CanvasBlock {
+            self.snapshot()
+                .blocks
+                .into_iter()
+                .find(|block| block.title.as_deref() == Some(title))
+                .unwrap_or_else(|| panic!("no block titled {title}"))
+        }
+
+        fn run_state(&self, id: u64) -> RunState {
+            self.block(id).run.unwrap()
+        }
+
+        fn newest_id(&self) -> u64 {
+            self.snapshot().blocks.iter().map(|b| b.id).max().unwrap()
+        }
+
+        /// Ids of the tables a Code block writes, by binding.
+        fn outputs(&self, code: u64) -> Vec<(String, u64)> {
+            self.snapshot()
+                .arrows
+                .iter()
+                .filter(|arrow| arrow.from == code)
+                .map(|arrow| (arrow.binding.clone(), arrow.to))
+                .collect()
+        }
+
         fn add_code(&mut self, source: &str) -> u64 {
             self.apply(vec![Msg::AddBlock(BlockKind::Code)]);
-            let id = self
-                .workspace
-                .snapshot()
-                .unwrap()
-                .blocks
-                .iter()
-                .map(|b| b.id)
-                .max()
-                .unwrap();
+            let id = self.newest_id();
             self.commit(id, BlockContent::Code(source.into()));
             id
+        }
+
+        fn add_table(&mut self, columns: &[&str], rows: &[&[&str]]) -> u64 {
+            self.apply(vec![Msg::AddBlock(BlockKind::Table)]);
+            let id = self.newest_id();
+            self.commit(id, table(columns, rows));
+            id
+        }
+
+        /// sku / qty / price, two rows.
+        fn orders(&mut self) -> u64 {
+            self.add_table(
+                &["sku", "qty", "price"],
+                &[&["A-100", "4", "12.50"], &["B-205", "2", "30.00"]],
+            )
+        }
+
+        fn connect(&mut self, code_id: u64, table_id: u64) {
+            self.apply(vec![Msg::ToggleInput { code_id, table_id }]);
         }
 
         fn commit(&mut self, id: u64, content: BlockContent) {
@@ -283,38 +337,56 @@ mod tests {
         }
     }
 
+    fn table(columns: &[&str], rows: &[&[&str]]) -> BlockContent {
+        BlockContent::Table(TableData {
+            columns: columns.iter().map(|name| (*name).to_owned()).collect(),
+            rows: rows
+                .iter()
+                .map(|row| row.iter().map(|cell| (*cell).to_owned()).collect())
+                .collect(),
+        })
+    }
+
+    fn rows(block: &CanvasBlock) -> usize {
+        match &block.content {
+            BlockContent::Table(data) => data.rows.len(),
+            other => panic!("expected a table, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn every_block_starts_with_a_committed_root_revision() {
-        let harness = Harness::new();
+    fn every_example_block_starts_with_a_committed_root_revision() {
+        let harness = Harness::open(Start::Example);
         harness.workspace.flush();
-        let snapshot = harness.workspace.snapshot().unwrap();
-        assert_eq!(snapshot.blocks.len(), 3);
+        let snapshot = harness.snapshot();
+        assert_eq!(snapshot.blocks.len(), 10);
         for block in &snapshot.blocks {
             let object = harness.object(block.head_sha256.as_deref().unwrap());
             assert_eq!(object.parent_sha256, None);
         }
-        assert_eq!(harness.folder.object_count(), 3);
+        assert_eq!(harness.folder.object_count(), 10);
     }
 
     #[test]
     fn commit_writes_a_child_revision_and_discard_writes_nothing() {
         let mut harness = Harness::new();
-        let before = harness.block(2).head_sha256.unwrap();
+        harness.apply(vec![Msg::AddBlock(BlockKind::Text)]);
+        let before = harness.block(1).head_sha256.unwrap();
 
         harness.apply(vec![
-            Msg::BeginEdit(2),
+            Msg::BeginEdit(1),
             Msg::SetDraft {
-                id: 2,
+                id: 1,
                 content: BlockContent::Text("thrown away".into()),
             },
-            Msg::DiscardEdit(2),
+            Msg::DiscardEdit(1),
         ]);
         harness.workspace.flush();
-        assert_eq!(harness.block(2).head_sha256.unwrap(), before);
-        assert_eq!(harness.folder.object_count(), 3);
+        assert_eq!(harness.block(1).head_sha256.unwrap(), before);
+        assert_eq!(harness.folder.object_count(), 1);
 
-        harness.commit(2, BlockContent::Text("kept".into()));
-        let after = harness.block(2).head_sha256.unwrap();
+        harness.commit(1, BlockContent::Text("kept".into()));
+        let after = harness.block(1).head_sha256.unwrap();
         assert_ne!(after, before);
         harness.workspace.flush();
         let object = harness
@@ -324,13 +396,14 @@ mod tests {
             .read(&after.parse().unwrap())
             .unwrap();
         assert_eq!(object.parent_sha256.unwrap().as_hex(), before);
-        assert_eq!(harness.folder.object_count(), 4);
+        assert_eq!(harness.folder.object_count(), 2);
     }
 
     #[test]
     fn committed_tables_are_typed_and_shown_in_canonical_form() {
-        let harness = Harness::new();
-        let table = harness.block(SEEDED_TABLE);
+        let mut harness = Harness::new();
+        let table = harness.orders();
+        let table = harness.block(table);
         let BlockContent::Table(shown) = &table.content else {
             panic!("expected a table");
         };
@@ -347,83 +420,130 @@ mod tests {
     #[test]
     fn a_failed_commit_keeps_the_draft_and_explains_why() {
         let mut harness = Harness::new();
-        let bad = BlockContent::Table(TableData {
-            columns: vec!["a".into(), "a".into()],
-            rows: vec![],
-        });
-        harness.commit(SEEDED_TABLE, bad.clone());
-        let table = harness.block(SEEDED_TABLE);
+        let orders = harness.orders();
+        let bad = table(&["a", "a"], &[]);
+        harness.commit(orders, bad.clone());
+        let table = harness.block(orders);
         assert!(table.edit_mode);
         assert_eq!(table.draft, Some(bad));
-        let notice = harness.workspace.snapshot().unwrap().notice.unwrap();
+        let notice = harness.snapshot().notice.unwrap();
         assert!(notice.contains("used twice"), "{notice}");
     }
 
     #[test]
     fn running_code_fills_a_derived_table_from_its_inputs() {
         let mut harness = Harness::new();
-        let code = harness.add_code(LINE_TOTALS);
-        harness.apply(vec![Msg::ToggleInput {
-            code_id: code,
-            table_id: SEEDED_TABLE,
-        }]);
+        let orders = harness.orders();
+        let code = harness.add_code(&line_totals(orders));
+        harness.connect(code, orders);
+        assert!(
+            harness.outputs(code).is_empty(),
+            "outputs appear on the first run"
+        );
         harness.run(code);
 
-        let snapshot = harness.workspace.snapshot().unwrap();
-        let output_arrow = snapshot
-            .arrows
-            .iter()
-            .find(|arrow| arrow.from == code)
-            .unwrap();
-        assert_eq!(output_arrow.binding, "result");
-        let output = harness.block(output_arrow.to);
+        let outputs = harness.outputs(code);
+        assert_eq!(outputs.len(), 1);
+        let (binding, output_id) = outputs[0].clone();
+        assert_eq!(binding, "result");
+        let output = harness.block(output_id);
         assert_eq!(output.role, BlockRole::Derived);
         assert_eq!(
             output.content,
-            BlockContent::Table(TableData {
-                columns: vec!["sku".into(), "total".into()],
-                rows: vec![
-                    vec!["A-100".into(), "50.0".into()],
-                    vec!["B-205".into(), "60.0".into()],
-                ],
-            })
+            table(&["sku", "total"], &[&["A-100", "50.0"], &["B-205", "60.0"]])
         );
         let object = harness.object(output.head_sha256.as_deref().unwrap());
         assert!(
-            object.parent_sha256.is_some(),
-            "output links to its blank root"
+            object.parent_sha256.is_none(),
+            "the first result is the root"
         );
-        assert_eq!(harness.block(code).run.unwrap().status, RunStatus::Ok);
+        let code_block = harness.block(code);
+        assert_eq!(output.pos.x, code_block.pos.x + code_block.size.x + 60.0);
+        let run = harness.run_state(code);
+        assert_eq!(run.status, RunStatus::Ok);
+        assert_eq!(run.tone, Tone::Ok);
+        assert!(
+            run.label.starts_with("✓ done · 2 rows × 2 cols · "),
+            "{}",
+            run.label
+        );
 
         // Running again with nothing changed reuses the cached result.
         harness.run(code);
-        let run = harness.block(code).run.unwrap();
+        let run = harness.run_state(code);
         assert!(run.cache_hit);
-        assert_eq!(
-            harness.block(output_arrow.to).head_sha256,
-            output.head_sha256
+        assert_eq!(run.label, "✓ cached · 2 rows × 2 cols");
+        assert_eq!(harness.block(output_id).head_sha256, output.head_sha256);
+        assert_eq!(harness.outputs(code).len(), 1);
+    }
+
+    #[test]
+    fn a_dict_result_makes_one_derived_table_per_key() {
+        let mut harness = Harness::new();
+        let orders = harness.orders();
+        let split = format!(
+            "def transform(inputs):\n    rows = inputs.table_{orders}.rows\n    return {{\n        \"large\": table(columns=[\"sku\"], rows=[[r[\"sku\"]] for r in rows if r[\"qty\"] > 2]),\n        \"small\": table(columns=[\"sku\"], rows=[[r[\"sku\"]] for r in rows if r[\"qty\"] <= 2]),\n    }}"
         );
+        let code = harness.add_code(&split);
+        harness.connect(code, orders);
+        harness.run(code);
+
+        let outputs = harness.outputs(code);
+        let bindings: Vec<&str> = outputs.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(bindings, ["large", "small"]);
+        let large = harness.block(outputs[0].1);
+        let small = harness.block(outputs[1].1);
+        assert_eq!(large.title.as_deref(), Some("large"));
+        assert_eq!(
+            small.pos.y,
+            large.pos.y + large.size.y + 24.0,
+            "stacked below"
+        );
+        assert_eq!((rows(&large), rows(&small)), (1, 1));
+        let run = harness.run_state(code);
+        assert!(
+            run.label.contains("large 1 row · small 1 row"),
+            "{}",
+            run.label
+        );
+
+        // A later run reuses the same blocks.
+        harness.run(code);
+        assert_eq!(harness.outputs(code), outputs);
+
+        // Outputs the code no longer returns are kept, with a warning.
+        let only_large = split.replace(
+            "        \"small\": table(columns=[\"sku\"], rows=[[r[\"sku\"]] for r in rows if r[\"qty\"] <= 2]),\n",
+            "",
+        );
+        harness.commit(code, BlockContent::Code(only_large));
+        harness.run(code);
+        let run = harness.run_state(code);
+        assert_eq!((run.status, run.tone), (RunStatus::Ok, Tone::Warn));
+        assert!(
+            run.label.ends_with("1 output not returned"),
+            "{}",
+            run.label
+        );
+        assert!(run.hint.unwrap().contains("small (Table #"));
+        assert_eq!(harness.outputs(code).len(), 2);
     }
 
     #[test]
     fn edits_to_inputs_mark_results_stale_until_the_next_run() {
         let mut harness = Harness::new();
-        let code = harness.add_code(LINE_TOTALS);
-        harness.apply(vec![Msg::ToggleInput {
-            code_id: code,
-            table_id: SEEDED_TABLE,
-        }]);
+        let orders = harness.orders();
+        let code = harness.add_code(&line_totals(orders));
+        harness.connect(code, orders);
         harness.run(code);
         harness.commit(
-            SEEDED_TABLE,
-            BlockContent::Table(TableData {
-                columns: vec!["sku".into(), "qty".into(), "price".into()],
-                rows: vec![vec!["C-1".into(), "1".into(), "2.0".into()]],
-            }),
+            orders,
+            table(&["sku", "qty", "price"], &[&["C-1", "1", "2.0"]]),
         );
-        assert_eq!(harness.block(code).run.unwrap().status, RunStatus::Stale);
+        let run = harness.run_state(code);
+        assert_eq!((run.status, run.tone), (RunStatus::Stale, Tone::Warn));
         harness.run(code);
-        assert_eq!(harness.block(code).run.unwrap().status, RunStatus::Ok);
+        assert_eq!(harness.run_state(code).status, RunStatus::Ok);
     }
 
     #[test]
@@ -433,35 +553,34 @@ mod tests {
             "def transform(inputs):\n    return table(columns=[\"x\"], rows=[[undefined_name]])",
         );
         harness.run(code);
-        let run = harness.block(code).run.unwrap();
-        assert_eq!(run.status, RunStatus::Error);
+        let run = harness.run_state(code);
+        assert_eq!((run.status, run.tone), (RunStatus::Error, Tone::Error));
         assert!(run.message.unwrap().contains("transform.star:2:"));
+        assert!(harness.outputs(code).is_empty());
     }
 
     #[test]
     fn wiring_an_output_back_into_its_code_is_refused() {
         let mut harness = Harness::new();
-        let code = harness.add_code(LINE_TOTALS);
-        harness.apply(vec![Msg::ToggleInput {
-            code_id: code,
-            table_id: SEEDED_TABLE,
-        }]);
+        let orders = harness.orders();
+        let code = harness.add_code(&line_totals(orders));
+        harness.connect(code, orders);
         harness.run(code);
-        let output = harness
-            .workspace
-            .snapshot()
-            .unwrap()
-            .arrows
-            .iter()
-            .find(|arrow| arrow.from == code)
-            .unwrap()
-            .to;
+        let output = harness.outputs(code)[0].1;
 
-        harness.apply(vec![Msg::ToggleInput {
-            code_id: code,
-            table_id: output,
-        }]);
-        let snapshot = harness.workspace.snapshot().unwrap();
+        // The Inputs menu greys the output out...
+        let choice = harness
+            .block(code)
+            .input_choices
+            .into_iter()
+            .find(|choice| choice.table_id == output)
+            .unwrap();
+        assert!(!choice.enabled);
+        assert!(choice.label.ends_with("(computed from this block)"));
+
+        // ...and the reducer refuses it anyway.
+        harness.connect(code, output);
+        let snapshot = harness.snapshot();
         assert!(snapshot.notice.unwrap().contains("loop"));
         assert!(!snapshot.arrows.iter().any(|arrow| arrow.from == output));
     }
@@ -469,14 +588,155 @@ mod tests {
     #[test]
     fn deleting_a_block_removes_its_arrows() {
         let mut harness = Harness::new();
-        let code = harness.add_code(LINE_TOTALS);
+        let orders = harness.orders();
+        let code = harness.add_code(&line_totals(orders));
         harness.apply(vec![
             Msg::ToggleInput {
                 code_id: code,
-                table_id: SEEDED_TABLE,
+                table_id: orders,
             },
-            Msg::DeleteBlock(SEEDED_TABLE),
+            Msg::DeleteBlock(orders),
         ]);
-        assert!(harness.workspace.snapshot().unwrap().arrows.is_empty());
+        assert!(harness.snapshot().arrows.is_empty());
+    }
+
+    #[test]
+    fn the_example_runs_and_its_line_totals_match_the_want_table() {
+        let mut harness = Harness::open(Start::Example);
+        // The first apply starts the runs the example queued.
+        harness.apply(vec![]);
+        harness.workspace.wait_for_runs(WAIT).unwrap();
+
+        for title in ["Line totals", "Revenue by category", "Split by order size"] {
+            let code = harness.titled(title);
+            let run = code.run.unwrap();
+            assert_eq!(run.status, RunStatus::Ok, "{title}: {:?}", run.message);
+        }
+
+        // The derived result takes the Code block's title, and hashes like
+        // the want table, so both say VERIFIED.
+        let line_totals = harness.titled("Line totals");
+        let derived = harness.block(harness.outputs(line_totals.id)[0].1);
+        assert_eq!(derived.title.as_deref(), Some("Line totals"));
+        let want = harness.titled("Expected line totals");
+        assert_eq!(derived.head_sha256, want.head_sha256);
+        assert_eq!(derived.badge.unwrap().text, "✓ VERIFIED");
+        assert_eq!(want.badge.unwrap().text, "✓ VERIFIED");
+
+        let revenue = harness.titled("Revenue by category");
+        let revenue = harness.block(harness.outputs(revenue.id)[0].1);
+        assert_eq!(
+            revenue.content,
+            table(
+                &["category", "revenue"],
+                &[
+                    &["Furniture", "90.0"],
+                    &["Lighting", "75.0"],
+                    &["Supplies", "55.25"]
+                ],
+            )
+        );
+
+        let split = harness.titled("Split by order size");
+        let sizes: Vec<(String, usize)> = harness
+            .outputs(split.id)
+            .into_iter()
+            .map(|(binding, id)| (binding, rows(&harness.block(id))))
+            .collect();
+        assert_eq!(sizes, [("large".into(), 3), ("small".into(), 3)]);
+
+        // Changing an order breaks the match until Line totals runs again.
+        let orders = harness.titled("Orders");
+        let BlockContent::Table(mut data) = orders.content else {
+            unreachable!()
+        };
+        data.rows[0][3] = "5".into();
+        harness.commit(orders.id, BlockContent::Table(data));
+        assert_eq!(harness.run_state(line_totals.id).status, RunStatus::Stale);
+        harness.run(line_totals.id);
+        let want = harness.titled("Expected line totals");
+        assert_eq!(want.badge.unwrap().text, "no match yet");
+    }
+
+    #[test]
+    fn the_example_exercise_fails_where_its_comment_says() {
+        let mut harness = Harness::open(Start::Example);
+        let exercise = harness.titled("Exercise: fix me");
+        harness.run(exercise.id);
+        let run = harness.run_state(exercise.id);
+        assert_eq!(run.status, RunStatus::Error);
+        assert!(
+            run.message
+                .as_deref()
+                .unwrap()
+                .contains("transform.star:6:"),
+            "{:?}",
+            run.message
+        );
+
+        let BlockContent::Code(source) = exercise.content else {
+            unreachable!()
+        };
+        let fixed = source.replace("row[\"quantity\"]", "row[\"qty\"]");
+        harness.commit(exercise.id, BlockContent::Code(fixed));
+        harness.run(exercise.id);
+        assert_eq!(harness.run_state(exercise.id).status, RunStatus::Ok);
+    }
+
+    /// Every starter runs as inserted, on number-and-text tables and on
+    /// text-only tables.
+    #[test]
+    fn every_starter_runs_on_the_tables_it_is_given() {
+        let mut harness = Harness::new();
+        let orders = harness.add_table(
+            &["order_id", "customer", "sku", "qty", "unit_price"],
+            &[
+                &["1001", "Ana", "A-100", "4", "12.50"],
+                &["1002", "Ben", "B-205", "", "30.00"],
+                &["1003", "Ben", "A-100", "2", "12.50"],
+            ],
+        );
+        let products = harness.add_table(
+            &["sku", "name"],
+            &[&["A-100", "Desk lamp"], &["B-205", "Office chair"]],
+        );
+        let people = harness.add_table(
+            &["name", "city"],
+            &[&["Ana", "Oslo"], &["Ben", ""], &["Chen", "Lima"]],
+        );
+        let cities = harness.add_table(&["city", "country"], &[&["Oslo", "Norway"]]);
+
+        let snippets: Vec<String> = harness
+            .snapshot()
+            .snippets
+            .into_iter()
+            .map(|snippet| snippet.id)
+            .collect();
+        for (first, second) in [(orders, products), (people, cities)] {
+            for snippet in &snippets {
+                let code = harness
+                    .add_code("def transform(inputs):\n    return table(columns=[], rows=[])");
+                harness.connect(code, first);
+                harness.connect(code, second);
+                harness.apply(vec![
+                    Msg::InsertSnippet {
+                        code_id: code,
+                        snippet: snippet.clone(),
+                    },
+                    Msg::CommitEdit(code),
+                ]);
+                harness.run(code);
+                let run = harness.run_state(code);
+                let BlockContent::Code(source) = harness.block(code).content else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    run.status,
+                    RunStatus::Ok,
+                    "starter {snippet}: {:?}\n{source}",
+                    run.message
+                );
+            }
+        }
     }
 }

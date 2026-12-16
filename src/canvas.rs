@@ -14,7 +14,7 @@ use egui::{
     Sense, Stroke, Vec2,
 };
 
-use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunState, RunStatus};
+use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunState, RunStatus, Tone};
 use crate::cas::BlockKind;
 use crate::content::is_numeric_text;
 use crate::manifest::BlockRole;
@@ -23,11 +23,24 @@ const INPUT_ARROW: Color32 = Color32::from_rgb(120, 160, 210);
 const OUTPUT_ARROW: Color32 = Color32::from_rgb(110, 190, 140);
 const OK_COLOR: Color32 = Color32::from_rgb(110, 190, 140);
 const ERROR_COLOR: Color32 = Color32::from_rgb(235, 110, 100);
-const STALE_COLOR: Color32 = Color32::from_rgb(230, 180, 80);
-/// Height of a Code block's Run / Inputs row.
+const WARN_COLOR: Color32 = Color32::from_rgb(230, 180, 80);
+/// Height of a Code block's Run / Inputs / Snippets row.
 const CODE_FOOTER_HEIGHT: f32 = 28.0;
 /// Extra height for the error panel under a failed run.
 const ERROR_PANEL_HEIGHT: f32 = 84.0;
+/// Height of one line of a Code block's input strip.
+const INPUT_STRIP_LINE: f32 = 17.0;
+
+/// The color for a status tone chosen by Lua.
+fn tone_color(tone: Tone) -> Color32 {
+    match tone {
+        Tone::Muted => Color32::from_gray(140),
+        Tone::Busy => Color32::from_gray(210),
+        Tone::Ok => OK_COLOR,
+        Tone::Warn => WARN_COLOR,
+        Tone::Error => ERROR_COLOR,
+    }
+}
 
 /// Camera with offset and zoom. World `(0, 0)` maps to
 /// `canvas_min + offset` at zoom 1.0.
@@ -77,9 +90,9 @@ impl Camera {
     }
 }
 
-pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
-    let rect = ui.available_rect_before_wrap();
-
+/// Draw the canvas in `rect`. Blocks are windows on the Middle layer, under
+/// the toolbar and the UI scale controls, so they slide beneath them.
+pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
     // --- Pan gestures ----------------------------------------------------
     let (mut pan_delta, panning, space_down) = ui.ctx().input(|i| {
         let middle_down = i.pointer.button_down(PointerButton::Middle);
@@ -140,7 +153,7 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
         egui::Area::new(egui::Id::new(format!("block-{}", b.id)))
             .fixed_pos(screen_pos)
             .constrain(false)
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .show(ui.ctx(), |ui| {
                 let frame_color = if b.edit_mode {
                     Color32::from_rgb(120, 180, 255)
@@ -178,10 +191,41 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
                                     );
                                 }
                             }
-                            ui.painter().with_clip_rect(header_rect).text(
+                            let mut label_clip = header_rect;
+                            if let Some(badge) = &b.badge {
+                                let color = tone_color(badge.tone);
+                                let galley = ui.painter().layout_no_wrap(
+                                    badge.text.clone(),
+                                    FontId::proportional(11.0),
+                                    color,
+                                );
+                                let badge_rect = Rect::from_min_size(
+                                    Pos2::new(
+                                        header_rect.max.x - galley.size().x - 6.0,
+                                        header_rect.center().y - galley.size().y * 0.5,
+                                    ),
+                                    galley.size(),
+                                );
+                                ui.painter().rect_stroke(
+                                    badge_rect.expand2(Vec2::new(4.0, 1.0)),
+                                    3.0,
+                                    Stroke::new(1.0, color),
+                                );
+                                ui.painter().galley(badge_rect.min, galley, color);
+                                label_clip.max.x = badge_rect.min.x - 10.0;
+                                if let Some(hint) = &badge.hint {
+                                    ui.interact(
+                                        badge_rect,
+                                        egui::Id::new(("badge", b.id)),
+                                        Sense::hover(),
+                                    )
+                                    .on_hover_text(hint);
+                                }
+                            }
+                            ui.painter().with_clip_rect(label_clip).text(
                                 Pos2::new(header_rect.min.x + 16.0, header_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                header_title(b),
+                                &b.label,
                                 FontId::proportional(13.0),
                                 Color32::from_gray(210),
                             );
@@ -214,13 +258,26 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
 
                         ui.separator();
 
-                        // Text edit area.
+                        // The input strip, then the text edit area.
                         let footer_height = if b.kind == BlockKind::Code {
                             code_footer_height(b)
                         } else {
                             0.0
                         };
-                        let edit_height = (content_size.y - 60.0 - footer_height).max(24.0);
+                        for line in &b.input_strip {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(Color32::from_gray(150)),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        let strip_height = b.input_strip.len() as f32 * INPUT_STRIP_LINE;
+                        let edit_height =
+                            (content_size.y - 60.0 - footer_height - strip_height).max(24.0);
                         let content = if b.edit_mode {
                             b.draft.as_ref().unwrap_or(&b.content)
                         } else {
@@ -274,11 +331,16 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
                             msgs.push(Msg::ResizeBlock { id: b.id, new_size });
                         }
 
-                        // Handle keyboard in edit mode.
+                        // Handle keyboard in edit mode. Ctrl+Shift+Enter
+                        // commits and runs; Lua refuses the run if the
+                        // commit fails, because the block is still editing.
                         if b.edit_mode {
                             ui.ctx().input(|i| {
                                 if i.modifiers.ctrl && i.key_pressed(Key::Enter) {
                                     msgs.push(Msg::CommitEdit(b.id));
+                                    if i.modifiers.shift && b.kind == BlockKind::Code {
+                                        msgs.push(Msg::RunCode(b.id));
+                                    }
                                 }
                                 if i.key_pressed(Key::Escape) {
                                     msgs.push(Msg::DiscardEdit(b.id));
@@ -297,60 +359,27 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
     draw_offscreen_indicators(&painter, rect, &camera, &model.blocks);
 }
 
-/// `Code #4 · transform · 3f9a2c1b`: kind, id, role and the short hash of
-/// the committed revision shown in Read mode.
-fn header_title(block: &CanvasBlock) -> String {
-    let kind = match block.kind {
-        BlockKind::Text => "Text",
-        BlockKind::Code => "Code",
-        BlockKind::Table => "Table",
-    };
-    if block.edit_mode {
-        return format!("{kind} #{} · editing", block.id);
-    }
-    let hash = block
-        .head_sha256
-        .as_deref()
-        .map(|hash| format!(" · {}", &hash[..hash.len().min(8)]))
-        .unwrap_or_default();
-    format!("{kind} #{} · {}{hash}", block.id, role_label(&block.role))
-}
-
-fn role_label(role: &BlockRole) -> &'static str {
-    match role {
-        BlockRole::Have => "have",
-        BlockRole::Want => "want",
-        BlockRole::Derived => "derived",
-        BlockRole::Input => "input",
-        BlockRole::Note => "note",
-        BlockRole::Transform => "transform",
-    }
-}
-
 fn code_footer_height(block: &CanvasBlock) -> f32 {
-    match &block.run {
-        Some(RunState {
-            status: RunStatus::Error,
-            ..
-        }) => CODE_FOOTER_HEIGHT + ERROR_PANEL_HEIGHT,
-        _ => CODE_FOOTER_HEIGHT,
+    let has_error = block.run.as_ref().is_some_and(|run| run.message.is_some());
+    if has_error {
+        CODE_FOOTER_HEIGHT + ERROR_PANEL_HEIGHT
+    } else {
+        CODE_FOOTER_HEIGHT
     }
 }
 
-/// Run button, input picker and last-run status under a Code block.
+/// Run button, Inputs and Snippets menus and the run status under a Code
+/// block, then the error panel when the last run failed.
 fn render_code_footer(
     ui: &mut egui::Ui,
     model: &RenderSnapshot,
     block: &CanvasBlock,
     msgs: &mut Vec<Msg>,
 ) {
-    let running = matches!(
-        block.run,
-        Some(RunState {
-            status: RunStatus::Running,
-            ..
-        })
-    );
+    let running = block
+        .run
+        .as_ref()
+        .is_some_and(|run| run.status == RunStatus::Running);
     ui.horizontal(|ui| {
         let run = ui
             .add_enabled(
@@ -359,22 +388,24 @@ fn render_code_footer(
             )
             .on_hover_text("Run the committed code on a background worker")
             .on_disabled_hover_text(if block.edit_mode {
-                "Commit (Ctrl+Enter) before running"
+                "Commit first: Ctrl+Enter, or Ctrl+Shift+Enter to commit and run"
             } else {
                 "Already running"
             });
         if run.clicked() {
             msgs.push(Msg::RunCode(block.id));
         }
-        ui.menu_button("Inputs", |ui| render_inputs_menu(ui, model, block, msgs));
-        render_run_status(ui, block);
+        ui.menu_button("Inputs", |ui| render_inputs_menu(ui, block, msgs));
+        ui.menu_button("Snippets", |ui| {
+            render_snippets_menu(ui, model, block, msgs)
+        })
+        .response
+        .on_hover_text("Replace the code with a starter program for the connected tables");
+        if let Some(run) = &block.run {
+            render_run_status(ui, run);
+        }
     });
-    if let Some(RunState {
-        status: RunStatus::Error,
-        message: Some(message),
-        ..
-    }) = &block.run
-    {
+    if let Some(message) = block.run.as_ref().and_then(|run| run.message.as_ref()) {
         egui::ScrollArea::both()
             .id_salt(("run-error", block.id))
             .max_height(ERROR_PANEL_HEIGHT - 8.0)
@@ -393,90 +424,64 @@ fn render_code_footer(
     }
 }
 
-fn render_run_status(ui: &mut egui::Ui, block: &CanvasBlock) {
-    match &block.run {
-        None => {
-            ui.label(RichText::new("not run yet").small().weak());
-        }
-        Some(run) => match run.status {
-            RunStatus::Running => {
-                ui.spinner();
-                ui.label(RichText::new("running…").small());
-            }
-            RunStatus::Ok => {
-                let text = if run.cache_hit {
-                    "✓ done (cached)"
-                } else {
-                    "✓ done"
-                };
-                ui.label(RichText::new(text).small().color(OK_COLOR));
-            }
-            RunStatus::Error => {
-                ui.label(
-                    RichText::new("failed, see below")
-                        .small()
-                        .color(ERROR_COLOR),
-                );
-            }
-            RunStatus::Stale => {
-                ui.label(
-                    RichText::new("out of date, run again")
-                        .small()
-                        .color(STALE_COLOR),
-                )
-                .on_hover_text("The code or one of its input tables changed since the last run");
-            }
-        },
+/// The status text Lua wrote, in its tone's color, cut to fit the row.
+fn render_run_status(ui: &mut egui::Ui, run: &RunState) {
+    if run.tone == Tone::Busy {
+        ui.spinner();
+    }
+    let status = ui.add(
+        egui::Label::new(
+            RichText::new(&run.label)
+                .small()
+                .color(tone_color(run.tone)),
+        )
+        .truncate(),
+    );
+    if let Some(hint) = &run.hint {
+        status.on_hover_text(hint);
     }
 }
 
-/// Tick tables to feed them to the Code block as `inputs.<binding>`.
-fn render_inputs_menu(
+/// Tick tables to feed them to the Code block as `inputs.<binding>`. Lua
+/// lists the choices and says which are connected or unavailable.
+fn render_inputs_menu(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &mut Vec<Msg>) {
+    if block.input_choices.is_empty() {
+        ui.label("Add a Table block to use as an input.");
+        return;
+    }
+    for choice in &block.input_choices {
+        let mut checked = choice.checked;
+        let response = ui.add_enabled(
+            choice.enabled,
+            egui::Checkbox::new(&mut checked, choice.label.as_str()),
+        );
+        if response.changed() {
+            msgs.push(Msg::ToggleInput {
+                code_id: block.id,
+                table_id: choice.table_id,
+            });
+        }
+    }
+}
+
+/// Starter programs; Lua writes the chosen one into the draft.
+fn render_snippets_menu(
     ui: &mut egui::Ui,
     model: &RenderSnapshot,
     block: &CanvasBlock,
     msgs: &mut Vec<Msg>,
 ) {
-    let tables: Vec<&CanvasBlock> = model
-        .blocks
-        .iter()
-        .filter(|candidate| candidate.kind == BlockKind::Table)
-        .collect();
-    if tables.is_empty() {
-        ui.label("Add a Table block to use as an input.");
-        return;
-    }
-    let mut tables = tables;
-    tables.sort_by_key(|table| table.id);
-    for table in tables {
-        let is_output = model
-            .arrows
-            .iter()
-            .any(|arrow| arrow.from == block.id && arrow.to == table.id);
-        if is_output {
-            ui.add_enabled(
-                false,
-                egui::Checkbox::new(
-                    &mut false,
-                    format!("Table #{} (this block's result)", table.id),
-                ),
-            );
-            continue;
-        }
-        let input = model
-            .arrows
-            .iter()
-            .find(|arrow| arrow.from == table.id && arrow.to == block.id);
-        let mut connected = input.is_some();
-        let label = match input {
-            Some(arrow) => format!("Table #{}  →  inputs.{}", table.id, arrow.binding),
-            None => format!("Table #{} ({})", table.id, role_label(&table.role)),
-        };
-        if ui.checkbox(&mut connected, label).changed() {
-            msgs.push(Msg::ToggleInput {
+    for snippet in &model.snippets {
+        if ui
+            .button(snippet.name.as_str())
+            .on_hover_text(snippet.hint.as_str())
+            .clicked()
+        {
+            msgs.push(Msg::InsertSnippet {
                 code_id: block.id,
-                table_id: table.id,
+                snippet: snippet.id.clone(),
             });
+            ui.close_menu();
         }
     }
 }

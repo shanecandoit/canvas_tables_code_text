@@ -11,6 +11,15 @@ make run        # or: cargo run
 Other Makefile targets: `make build`, `make check`, `make clippy`,
 `make fmt`, `make test`, `make clean`.
 
+## The example canvas
+
+The window opens on a sample canvas (`lua/example.lua`): an Orders and a
+Products table, three Code blocks that run as soon as the window opens
+(line totals, revenue by category with a join, and a split into two
+tables), a want table that the line totals match exactly (`✓ VERIFIED`),
+and an exercise that fails until you fix a column name. Notes on the canvas
+explain the Starlark rules and what to try.
+
 ## Controls
 
 - **Add blocks:** use `+ Text`, `+ Code`, or `+ Table` in the toolbar
@@ -27,9 +36,22 @@ Other Makefile targets: `make build`, `make check`, `make clippy`,
 - **Edit tables:** use `+ row` and `+ column` while editing a table block.
   On commit, cells are typed: empty is null, then `true`/`false`, whole
   numbers, decimals, otherwise text. Codes like `007` stay text
-- **Run code:** in a Code block, tick tables under **Inputs** (each becomes
-  `inputs.table_<id>`), then press **▶ Run**. The result is written to a
-  derived table to the right. Errors show under the code with the line number
+- **Run code:** in a Code block, tick tables under **Inputs**, then press
+  **▶ Run**, or `Ctrl+Shift+Enter` while editing to commit and run. A table
+  is named after its title (`Orders` is `inputs.orders`), or
+  `inputs.table_<id>` without one; the line above the code lists each
+  input's rows and columns. The result is written to a derived table to the
+  right; returning a dict of tables makes one derived table per key. The
+  status shows row and column counts and the run time. Errors show under
+  the code with the line number
+- **Starter programs:** a Code block's **Snippets** menu replaces the draft
+  with a starter (keep rows, add a column, group and sum, join, split) that
+  uses the connected tables' names and columns. `Esc` brings back the
+  committed code
+- **Have/Want:** a derived table whose hash equals a `want` table's hash
+  shows `✓ VERIFIED`, and so does the want table
+- **UI size:** the `− 100% +` control at the bottom right, or `Ctrl+Plus`,
+  `Ctrl+Minus` and `Ctrl+0`
 - **Screenshot:** click **Screenshot** in the toolbar; PNG files are saved to
   `screenshots/` relative to the directory where the app was launched
 
@@ -42,15 +64,22 @@ Elm-style split, factored into four layers:
   `DragBlock`, `ResizeBlock`, `BeginEdit`, `CommitEdit`, `DiscardEdit`,
   `BringToFront`, `PanBy`, `Zoom`). `eframe::App::update` renders the view,
   batches messages into Lua, then refreshes the snapshot.
-- `src/view.rs` — **View.** Toolbar + layout as a function of a read-only
-  render snapshot that emits messages; delegates the spatial area to canvas.
+- `src/view.rs` — **View.** Toolbar, UI scale controls and layout as a
+  function of a read-only render snapshot that emits messages; delegates
+  the spatial area to canvas. The toolbar is on a layer above the blocks,
+  so blocks slide under it.
 - `src/canvas.rs` — **Canvas view and transforms.** Converts the Lua camera
   snapshot to screen coordinates, draws the grid/origin, detects gestures,
   and renders blocks while emitting messages; it does not own document state.
 - `src/lua.rs` + `lua/app.lua` — **Lua VM and reducer.** Embedded `mlua`
-  VM owns the authoritative blocks, drafts, camera, arrows, run status and
-  the run queue (including the cycle check). Rust provides host APIs to
-  commit objects and make UUIDs; the view receives a snapshot.
+  VM owns the authoritative blocks, drafts, camera, arrows, run status, UI
+  scale and the run queue (including the cycle check). It also works out
+  what the view shows (`refresh_view`): header labels, badges, Inputs menu
+  choices, input lines and run status text, so Rust only draws them. Rust
+  provides host APIs to commit objects and make UUIDs; the view receives a
+  snapshot. App logic goes in Lua wherever it can.
+- `lua/example.lua` — the sample canvas, as data. `lua/snippets.lua` — the
+  starter programs. Both are loaded with `require`.
 - `src/workspace.rs` — ties the Lua document to the object store and the
   Starlark workers. The UI thread only applies messages and results.
 - `src/store.rs` — commits: hashes on the caller's thread, writes files on a

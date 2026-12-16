@@ -24,7 +24,7 @@ Restating the request with assumptions: You want the desktop application specifi
 
 * Embedded [[MluaStateEngine]] and Host Bridge
 1. [x] Initialize a sandboxed Lua 5.4 or Luau VM via `mlua` at application startup with safe standard libraries enabled.
-2. [ ] Expose typed Rust userdata handles and FFI functions to Lua for reading objects, committing revisions, parsing tables, and dispatching Starlark jobs. (Done: `store:commit`, which also types tables, `host.new_uuid`, `host.binding_name`, and the run queue Rust drains with `take_run_requests`. Open: reading objects from Lua.)
+2. [ ] Expose typed Rust userdata handles and FFI functions to Lua for reading objects, committing revisions, parsing tables, and dispatching Starlark jobs. (Done: `store:commit`, which also types tables, `host.new_uuid`, `host.binding_name`, the run queue Rust drains with `take_run_requests`, and `require` for the embedded `lua/example.lua` and `lua/snippets.lua`, with errors that name the file and line. Open: reading objects from Lua.)
 3. [ ] Maintain the authoritative in-memory document state in Lua, including viewport camera coordinates, active selection sets, tool modes, and modal dialogs.
 4. [x] Build a clean command queue between Lua and Rust so UI mutations batch cleanly within a single frame tick.
 5. [ ] Implement an undo and redo command stack in Lua for spatial operations (moving, resizing, hiding, and wiring blocks) without mutating immutable content hashes.
@@ -34,6 +34,9 @@ Restating the request with assumptions: You want the desktop application specifi
 9. [x] Add focused reducer tests for block creation, movement, edit/commit/discard, and camera updates.
 10. [x] Keep dataflow state in Lua: arrows, the cycle check, the run queue, run status, creating output blocks, and marking results out of date. Rust handles hashing, storage, table typing and Starlark.
 11. [x] Read empty Lua tables as lists when converting to Rust, so empty tables and a canvas with every block deleted still load.
+12. [x] Work out what the view shows in Lua (`refresh_view`, run after every batch of messages): header labels, badges, Inputs menu choices, the input lines above code, and run status text, tone and hover hints. Rust only draws them. The rule from here on: app logic goes in Lua wherever it can.
+13. [ ] Move the rules still decided in Rust into Lua: `+ row` and `+ column` edit the table draft inside `canvas.rs` (make them messages); right-aligning number columns re-parses cells in `numeric_column`; the empty derived-table hint; when the Run button is enabled and its tooltips; which keys do what (send key names and let Lua map them to actions); and the minimum block size (Lua clamps to 100, `canvas.rs` to 84).
+14. [x] Start a document from the example canvas or blank (`Start::Example`, `Start::Blank`). Tests start blank and build what they need, so changing the example never breaks them; separate tests check that the example runs.
 
 
 * RFC 8785 [[CanonicalJson]] and Identity Generator
@@ -99,7 +102,7 @@ Restating the request with assumptions: You want the desktop application specifi
 1. [ ] Render input and output anchor ports on block edges and support interactive click-and-drag arrow creation between ports. (For now, a Code block's **Inputs** menu connects tables.)
 2. [x] Enforce connection typing rules allowing `table -> code` data inputs, `code -> table` data outputs, and `text -> any` annotation links.
 3. [x] Run a depth-first reachability check in Lua before finalizing any arrow so cyclic dependencies are blocked with a visual warning.
-4. [ ] Auto-generate sanitized Starlark parameter identifiers for new `table -> code` arrows from the source table title and allow inline renaming of `binding` labels. (Bindings are generated as `table_<id>` for now, because blocks have no titles yet; renaming is still open.)
+4. [ ] Auto-generate sanitized Starlark parameter identifiers for new `table -> code` arrows from the source table title and allow inline renaming of `binding` labels. (Done in Lua: blocks have titles, a table titled `Orders` is `inputs.orders`, names are made unique per Code block with `_2`, and untitled tables are `table_<id>`. Open: editing titles in the UI and renaming bindings.)
 5. [x] Support multi-output routing from a single `code` block to multiple `derived` table blocks using named output keys.
 6. [ ] Highlight upstream and downstream dependency chains when hovering or selecting a block or arrow.
 
@@ -114,29 +117,31 @@ Restating the request with assumptions: You want the desktop application specifi
 7. [x] Add a Code block `Run` action that submits the current source to the Starlark worker and shows execution status and results. (It runs the committed source, never a draft.)
 8. [x] Reject recursion before running (`starlark_rules.rs`): direct and mutual recursion, recursive lambdas and nested functions, each reported at its `def` line. A function that assigns a local variable with its own name is still allowed. `load()` and `while` are rejected, and the call stack is capped at 64 frames as a backstop.
 9. [x] Read a run's inputs and code by hash on the worker thread, so only committed objects can reach Starlark and the UI thread never waits on disk.
+10. [x] Name every returned table: a plain table is output `result`, and a dict gives one output per key. A key with no output block yet gets a fresh identity from the worker, and Lua places a derived block for it, so the first result is the block's root revision (no blank revision before it). Outputs a run no longer returns keep their rows, and the run status warns about them.
+11. [x] Measure each run's evaluation time on the worker and report it with the result.
 
 
 * [[CodeBlock]] Editing and Running Experience
 What users expect, taken from code editors and notebooks: code is top-left aligned in monospace, never centered, with lines kept intact; errors point at a line they can find; running is one obvious action, and its status is always visible.
 1. [x] Show code in Read mode top-left aligned, in monospace, without wrapping and with sideways scrolling. Text notes are top-left and wrap. Tables right-align number columns and left-align text, like a spreadsheet. (Read mode had centered text and code.)
-2. [x] Add a footer row under the code with a **▶ Run** button (disabled while editing, with a hint to commit first), an **Inputs** menu that ticks tables on and off as `inputs.table_<id>`, and a status of "not run yet", "running…", "done", "done (cached)", "failed" or "out of date".
+2. [x] Add a footer row under the code with a **▶ Run** button (disabled while editing, with a hint to commit first), an **Inputs** menu that ticks tables on and off as `inputs.<name>`, and a status of "not run yet", "running…", "done", "cached", "failed" or "out of date". (Lua writes the status text and the menu; tables computed from the block are greyed out in the menu, since connecting them would make a loop.)
 3. [x] Show run errors in a scrollable panel under the code, wrapped, in monospace, starting with `transform.star:LINE:COL`.
-4. [x] Create a `derived` output table to the right on the first Run, joined by a green `result` arrow. Later runs update it, and its hash links to the previous revision.
+4. [x] Create a `derived` output table to the right when the first result arrives, joined by a green arrow labelled with its output name; more outputs stack below it. A `result` output takes the Code block's title. Later runs update it, and its hash links to the previous revision.
 5. [x] Mark a run "out of date" when its code or one of its input tables is committed again, when an input is added or removed, or when an upstream result changes.
 6. [ ] Show line numbers in a gutter in both Read and Edit mode.
 7. [ ] Click an error's location to open the editor with the failing line highlighted and the cursor on it.
 8. [ ] Highlight Starlark syntax (keywords, strings, numbers, comments, `inputs.*` names) with an egui `LayoutJob`, cached by source hash.
 9. [ ] Editor keys: `Tab` and `Shift+Tab` indent and dedent by 4 spaces (never a tab character), `Enter` keeps the indent and adds one after `:`, and `Ctrl+/` comments lines in and out.
-10. [ ] Add `Ctrl+Shift+Enter` to commit and run in one step.
-11. [ ] Show an input strip above the code: one chip per input, such as `inputs.table_3 · 2 rows · sku:string qty:int price:float`, so users can see column names and types without leaving the code.
+10. [x] Add `Ctrl+Shift+Enter` to commit and run in one step. (If the commit fails, the block is still editing, so Lua refuses the run.)
+11. [ ] Show an input strip above the code: one chip per input, such as `inputs.table_3 · 2 rows · sku:string qty:int price:float`, so users can see column names and types without leaving the code. (Done: one line per input, such as `inputs.orders · 6 rows · order_id, customer, sku, qty, unit_price`, cut to fit with the full text on hover. Open: column types, which need `store:commit` and run results to pass them to Lua.)
 12. [ ] Suggest `inputs.<binding>` names and column names from connected tables while typing.
-13. [ ] After a run, show its duration, output row and column counts, and whether the result came from the cache.
+13. [x] After a run, show its duration, output row and column counts, and whether the result came from the cache, such as `✓ done · 6 rows × 4 cols · 3 ms` or `✓ cached · large 3 rows · small 3 rows`.
 14. [ ] Allow cancelling a run: the worker checks a cancel flag between statements. The tick limit still bounds every run.
 15. [ ] Preview a draft: run uncommitted code into a temporary preview under the editor. It is never written to `.objects/` and never feeds other blocks, so the commit gate holds.
-16. [ ] When `transform` returns a dict of tables, create one derived block per key. The runtime already supports this; the UI only creates `result`.
-17. [ ] Add a starter snippets menu (filter rows, add a computed column, group and sum, join two tables) that writes plain `for` loops, so the no-recursion rule is easy to follow.
+16. [x] When `transform` returns a dict of tables, create one derived block per key, titled with the key.
+17. [x] Add a starter snippets menu (keep matching rows, add a computed column, group and sum, join two tables, split into two tables) that writes plain `for` loops, so the no-recursion rule is easy to follow. Starters live in `lua/snippets.lua`, use the connected tables' names and pick number or text columns from their cells; with nothing connected they use example names and a comment says what to change. A test runs every starter on two pairs of tables.
 18. [ ] Grow a Code block to fit its lines, up to a maximum height, and keep the footer and error panel inside the block when it is resized.
-19. [ ] Show binding labels on short arrows: when blocks are close together, the label is hidden behind them (for example `table_3` with a 34 px gap).
+19. [ ] Show binding labels on short arrows: when blocks are close together, the label is hidden behind them (for example `table_3` with a 34 px gap). The example canvas leaves a 48-unit gap so its labels show.
 
 
 * Topological [[LinearView]] Layout Solver
@@ -150,12 +155,32 @@ What users expect, taken from code editors and notebooks: code is top-left align
 
 * Verification and [[HaveWantContract]] Diff Engine
 1. [x] Support explicit `have` and `want` role tags on table blocks so domain users can specify current inputs alongside expected outputs.
-2. [ ] Automatically pair `derived` output tables with adjacent or linked `want` target tables for continuous verification.
-3. [ ] Perform an instant O(1) cryptographic comparison between `derived.head_sha256` and `want.head_sha256` after every Starlark execution.
-4. [ ] Display a green `VERIFIED` badge on output blocks whenever `derived.sha256` matches `want.sha256` byte-for-byte.
+2. [ ] Automatically pair `derived` output tables with adjacent or linked `want` target tables for continuous verification. (Matching by equal hash works without pairing; pairing is still needed to show a diff when they differ.)
+3. [x] Perform an instant O(1) cryptographic comparison between `derived.head_sha256` and `want.head_sha256` after every Starlark execution. (Lua compares hashes in `refresh_view` after every change, not only after runs.)
+4. [x] Display a green `VERIFIED` badge on output blocks whenever `derived.sha256` matches `want.sha256` byte-for-byte. The matched want table shows it too; an unmatched want table shows "no match yet". Hover a badge to see which table it matches.
 5. [x] Build a structured table diff engine in Rust that reports missing or extra columns, row count mismatches, and cell-level `expected` versus `actual` differences when hashes diverge.
 6. [ ] Render inline red and green cell diff highlights inside mismatched tables so developers can iterate on Starlark code until every `want` contract passes.
 
 
+* [[UiFriendliness]] and Onboarding
+What makes the app easy to pick up and comfortable for long sessions. As elsewhere, Lua decides what a control does and what a label says; Rust draws.
+1. [x] Draw the toolbar on a layer above the blocks, so blocks moved or panned upward slide under it instead of covering it and taking its clicks. (Blocks were Foreground windows over the Background toolbar panel. Now the toolbar and scale controls are Foreground areas and blocks are on the Middle layer.)
+2. [x] Add UI scale controls (`− 100% +`) at the bottom right, with `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`. Lua owns the scale and its steps (67% to 200%); egui's own keyboard zoom is off so the two cannot disagree.
+3. [x] Open on a sample canvas (`lua/example.lua`): Orders and Products tables; Code blocks for line totals, revenue by category (a join) and a split into two tables, which run as the window opens; a want table the line totals match (`✓ VERIFIED`); an exercise that fails until a column name is fixed; and notes on the Starlark rules and what to try. Tests check that every sample runs and that the exercise fails at the line its comment names.
+4. [ ] Remember the UI scale, window size and camera between sessions (with the `.canvas.yaml` viewport, [[YamlManifest]] task 4).
+5. [ ] Add "New canvas" and "Load example" actions; today the example only appears at startup, and a canvas with every block deleted is just dots. Show a short hint with the `+` buttons on an empty canvas.
+6. [ ] Add a shortcuts overlay (`F1` or a `?` button) listing `Ctrl+Enter`, `Ctrl+Shift+Enter`, `Esc`, `Ctrl+Plus` / `Ctrl+Minus` / `Ctrl+0`, `Space`+drag and scrolling, so they can be found without the README.
+7. [ ] Edit a block's title in place (double-click the header). Ask before renaming the `inputs.<name>` it feeds, since code refers to it.
+8. [ ] Add tooltips to the header buttons (`×` delete, `✏` edit, `✓` commit), and make delete undoable (with the undo stack, [[MluaStateEngine]] task 5) or ask first for blocks with content; today it deletes at once.
+9. [ ] Add a "Fit all" button that pans to show every block, and make the off-screen edge arrows clickable to jump to their block. Merge edge arrows that overlap: blocks stacked straight below each other draw `#9` and `#10` on top of each other.
+10. [ ] Size derived tables to their rows when a run creates or changes them, up to a limit, so short results don't leave empty space and long ones show that they scroll.
+11. [ ] Give every status a symbol as well as a color (`out of date` and `failed` have none, unlike `✓ done`), and check text and badge colors for contrast against the dark background.
+12. [ ] Move notices and errors out of the crowded right end of the toolbar into a status bar at the bottom left, and fade notices after a few seconds instead of clearing them on the next click.
+13. [ ] Copy a table as tab-separated text to paste into a spreadsheet, and paste tab-separated or CSV text from the clipboard as a new table.
+14. [ ] Show column types under table headers (`int`, `float`, `text`), so users can see why `007` stays text and `4` became a number.
+15. [ ] Make the resize grip and header buttons larger targets and show the resize cursor on hover; at small UI scales they are hard to hit.
+16. [ ] Offer a light theme that follows the system setting.
 
-Together, these fourteen components organize the entire build from low-level [[EguiRenderer]] framing, [[Watchdog]] responsiveness checks and [[MluaStateEngine]] interaction handling up through [[CanonicalJson]] hashing, [[ContentAddressedStorage]], and [[YamlManifest]] persistence. Once the [[CommitGate]], [[SpatialCanvas]], [[StarlarkRuntime]] worker and [[CodeBlock]] experience are wired together, adding the [[LinearView]] solver and [[HaveWantContract]] diff engine completes a deterministic workflow where domain authors supply examples and developers verify transforms against exact SHA-256 matches.
+
+
+Together, these fifteen components organize the entire build from low-level [[EguiRenderer]] framing, [[Watchdog]] responsiveness checks and [[MluaStateEngine]] interaction handling up through [[CanonicalJson]] hashing, [[ContentAddressedStorage]], and [[YamlManifest]] persistence. Once the [[CommitGate]], [[SpatialCanvas]], [[StarlarkRuntime]] worker and [[CodeBlock]] experience are wired together, adding the [[LinearView]] solver and [[HaveWantContract]] diff engine completes a deterministic workflow where domain authors supply examples and developers verify transforms against exact SHA-256 matches, and [[UiFriendliness]] work keeps that workflow easy to learn and comfortable to use.
