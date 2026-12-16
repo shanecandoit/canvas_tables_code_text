@@ -9,7 +9,10 @@
 -- middle, and the Want pinned at the bottom. All bridge state (steps, the
 -- explicit pairing, progress chips, suggestions) is Lua-owned; Rust only
 -- draws it.
+local comparison = require("comparison")
+
 return function(document, blocks, examples, flow, snippets)
+    local compare
     local find_block, new_block = blocks.find_block, blocks.new_block
     local STEP_GAP, FRAME_PAD = 60, 24
 
@@ -222,42 +225,6 @@ return function(document, blocks, examples, flow, snippets)
         return nil
     end
 
-    -- Keep the selection and wording in Lua. Every entry has a pair of values,
-    -- including schema and row-count differences that have no matching cell.
-    local function differences(diff)
-        local list = {}
-        local function add(description, expected, actual, explanation)
-            table.insert(list, { description = description, expected = expected, actual = actual,
-                explanation = explanation or "" })
-        end
-        for _, column in ipairs(diff.missing_columns) do
-            add("Missing column: " .. column, "Present", "Missing")
-        end
-        for _, column in ipairs(diff.extra_columns) do
-            add("Extra column: " .. column, "Not present", "Present")
-        end
-        local names = { string = "text", int = "integer", float = "decimal number", bool = "true/false", null = "empty" }
-        for _, item in ipairs(diff.type_mismatches) do
-            local expected, actual = names[item.expected] or item.expected, names[item.actual] or item.actual
-            add("Column type: " .. item.column, expected, actual,
-                "The values are stored as different types, even if they look alike. Check the input values and conversion in the step.")
-        end
-        if diff.column_order_mismatch then
-            add("Column order", "Expected column order", "Columns appear in a different order")
-        end
-        if diff.expected_rows ~= diff.actual_rows then
-            add("Number of rows", tostring(diff.expected_rows), tostring(diff.actual_rows),
-                "Rows are compared by position; rows beyond the shorter table have no counterpart.")
-        end
-        for _, cell in ipairs(diff.cell_differences) do
-            if cell.row <= math.min(diff.expected_rows, diff.actual_rows) then
-                add("Row " .. cell.row .. " · " .. cell.column,
-                    cell.expected or "(missing)", cell.actual or "(missing)")
-            end
-        end
-        return list
-    end
-
     -- `✓ Matches Expected line totals`, or the gap in numbers:
     -- `✗ 2 of 4 columns match · 5 of 6 rows match · 83% of cells match`.
     local function goal_for(bridge, result, want)
@@ -275,7 +242,7 @@ return function(document, blocks, examples, flow, snippets)
             return { text = "✓ Matches " .. want_title, tone = "ok",
                 hint = "The last step's result has the same rows, columns and types as " .. want_title .. "." }
         end
-        local diff = host.diff_tables(want.content.value, result.content.value)
+        local diff = compare(want, result)
         local progress = progress(diff, want)
         local parts = {
             string.format("%d of %d columns match", progress.matching_columns, progress.column_count),
@@ -300,7 +267,7 @@ return function(document, blocks, examples, flow, snippets)
         if result.head_sha256 == want.head_sha256 then
             return "✓ matches the want"
         end
-        local diff = host.diff_tables(want.content.value, result.content.value)
+        local diff = compare(want, result)
         local progress = progress(diff, want)
         local text = string.format("%d of %d want columns match", progress.matching_columns, #want.content.value.columns)
         if progress.percent > 0 then
@@ -357,7 +324,7 @@ return function(document, blocks, examples, flow, snippets)
         if not want or not result or not result.head_sha256 or result.head_sha256 == want.head_sha256 then
             return list
         end
-        local diff = host.diff_tables(want.content.value, result.content.value)
+        local diff = compare(want, result)
         local function add(id, text, hint, kind, fields, target_step)
             table.insert(list, {
                 id = id, text = text, hint = hint, kind = kind, fields = fields or {},
@@ -419,10 +386,19 @@ return function(document, blocks, examples, flow, snippets)
         return list
     end
 
-    local function refresh_active(bridge, steps, want)
+    local function refresh_active(bridge, steps, want, current_output)
         local last = steps[#steps]
         local result = last and result_of(last) or nil
         local problem = unavailable(steps, result)
+        if not problem and result and result.head_sha256 and not current_output(result) then
+            problem = "Out of date · run the steps again to compare"
+        end
+        if want then
+            document.bridge_pairs[want.id] = {
+                bridge_id = bridge.id, result = not problem and result or nil,
+                problem = problem,
+            }
+        end
         bridge.goal = problem and { text = problem, tone = "warn", hint = "Run the affected steps before comparing." }
             or goal_for(bridge, result, want)
         bridge.diff_available = not problem and want ~= nil and result ~= nil
@@ -430,16 +406,13 @@ return function(document, blocks, examples, flow, snippets)
             and want.head_sha256 ~= result.head_sha256
         bridge.diff_action = "Show differences"
         bridge.diff_view = nil
-        if bridge.diff_open and bridge.diff_available then
-            local entries = differences(host.diff_tables(want.content.value, result.content.value))
-            if #entries > 0 then
-                bridge.diff_index = math.max(1, math.min(bridge.diff_index or 1, #entries))
-                local entry = entries[bridge.diff_index]
-                bridge.diff_view = { position = string.format("Difference %d of %d", bridge.diff_index, #entries),
-                    description = entry.description, expected = entry.expected, actual = entry.actual,
-                    explanation = entry.explanation, has_multiple = #entries > 1 }
+        if bridge.diff_available then
+            local described = comparison.describe(want, result, compare(want, result), bridge.diff_open)
+            result.diff_marks = described.actual
+            if bridge.diff_open then
+                bridge.diff_view, bridge.diff_index = comparison.view(want, result, described, bridge.diff_index)
             end
-        elseif not bridge.diff_available then
+        else
             bridge.diff_open = false
         end
         local want_title = want and (want.title and want.title ~= "" and want.title or ("Table #" .. want.id)) or nil
@@ -458,8 +431,11 @@ return function(document, blocks, examples, flow, snippets)
         bridge.suggestions = problem and {} or suggestions_for(bridge, steps, result, want)
         bridge.have_ids = {}
         for _, block in ipairs(member_tables(bridge, "have")) do
-            table.insert(bridge.have_ids, block.id)
+            if not block.hidden then table.insert(bridge.have_ids, block.id) end
         end
+        bridge.have_label = document.technical and "Have" or "Starting data"
+        bridge.have_hint = #bridge.have_ids == 0 and "Add a visible Have table to this Example." or nil
+        bridge.want_label = document.technical and "Want" or "Expected result"
         bridge.want_id = want and want.id or nil
         bridge.title = bridge.title and bridge.title ~= "" and bridge.title or "Bridge"
         bridge.auto_run = bridge.auto_run ~= false
@@ -468,11 +444,13 @@ return function(document, blocks, examples, flow, snippets)
         bridge.suggestions = bridge.suggestions or {}
     end
 
-    local function refresh()
+    local function refresh(diff_tables, current_output)
+        compare = diff_tables
+        document.bridge_pairs = {}
         for _, bridge in ipairs(document.bridges) do
             local steps = wire(bridge)
             local want = pair(bridge)
-            refresh_active(bridge, steps, want)
+            refresh_active(bridge, steps, want, current_output)
         end
     end
 
@@ -485,31 +463,37 @@ return function(document, blocks, examples, flow, snippets)
             return
         end
         local order_ids, seen = {}, {}
-        local function push(id)
+        local function push(id, group)
             local block = find_block(id)
             if block and not block.hidden and not seen[id] then
                 seen[id] = true
                 table.insert(order_ids, id)
+                if group then table.insert(group, id) end
             end
         end
+        bridge.intro_ids, bridge.step_groups, bridge.other_ids = {}, {}, {}
+        local example = example_of(bridge)
+        for _, id in ipairs(example and example.members or {}) do
+            local block = find_block(id)
+            if block and block.kind == "text" then push(id, bridge.intro_ids) end
+        end
         for _, id in ipairs(bridge.have_ids or {}) do push(id) end
-        for _, step in ipairs(steps_of(bridge)) do
-            push(step.id)
+        for index, step in ipairs(steps_of(bridge)) do
+            local group = { step = step.id, blocks = {}, earlier = index > 1 and index - 1 or nil,
+                later = index < #bridge.step_ids and index + 1 or nil }
+            push(step.id, group.blocks)
             for _, arrow in ipairs(document.arrows) do
                 if arrow.from == step.id then
                     local target = find_block(arrow.to)
                     if target and target.kind == "table" and target.role == "derived" then
-                        push(target.id)
+                        push(target.id, group.blocks)
                     end
                 end
             end
+            if #group.blocks > 0 then table.insert(bridge.step_groups, group) end
         end
         if bridge.want_id then push(bridge.want_id) end
-        for _, block in ipairs(document.blocks) do
-            if not block.hidden and not seen[block.id] then
-                table.insert(order_ids, block.id)
-            end
-        end
+        for _, id in ipairs(document.flow_order) do push(id, bridge.other_ids) end
         document.flow_order = order_ids
     end
 
@@ -808,14 +792,12 @@ return function(document, blocks, examples, flow, snippets)
         local item = find(id)
         if not item then return end
         if action == "open" and item.diff_available then
-            item.diff_open, item.diff_index = true, 1
-        elseif action == "close" then
-            item.diff_open = false
-        elseif item.diff_open and action == "next" then
-            item.diff_index = (item.diff_index or 1) + 1
-        elseif item.diff_open and action == "previous" then
-            item.diff_index = (item.diff_index or 1) - 1
+            document.want_diff = nil
+            for _, other in ipairs(document.bridges) do
+                if other ~= item then other.diff_open = false end
+            end
         end
+        comparison.navigate(item, action, item.diff_available)
     end
 
     local function step_summary(bridge, step, index)

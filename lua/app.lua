@@ -10,6 +10,8 @@
 --   host.new_uuid() -> string        time-ordered UUIDv7
 --   host.binding_name(text) -> string  a safe Starlark identifier
 local snippets = require("snippets")
+local notebook = require("notebook")
+local comparison = require("comparison")
 
 local document
 
@@ -34,7 +36,7 @@ local WINDOW_DEFAULT = { width = 1280, height = 800 }
 local QUIET_MESSAGES = {
     move_block = true, resize_block = true, bring_to_front = true,
     pan_by = true, zoom = true, set_draft = true, run_finished = true,
-    scale_ui = true, noop = true,
+    scale_ui = true, noop = true, toggle_flow_preview = true, set_want_diff = true, set_bridge_diff = true,
 }
 
 -- What a Code block's footer says in each run state. Finished runs get a
@@ -293,9 +295,8 @@ end
 
 -- The badge is one header line; the hover hint keeps the full wording.
 local function short_diff(text, limit)
-    if #text > limit then
-        return text:sub(1, limit - 1):gsub("%s+$", "") .. "…"
-    end
+    local cut = utf8.offset(text, limit)
+    if cut then return text:sub(1, cut - 1):gsub("%s+$", "") .. "…" end
     return text
 end
 
@@ -303,11 +304,11 @@ end
 -- pick the closest one (fewest differences) so the summary explains the
 -- gap the analyst is actually looking at. Hash equality stays the judge of
 -- `✓ VERIFIED`; this only words a mismatch.
-local function closest_diff(want, derived)
+local function closest_diff(want, derived, compare)
     local best, best_count
     for _, block in ipairs(derived) do
         if block.head_sha256 and block.content and block.content.kind == "table" then
-            local diff = host.diff_tables(want.content.value, block.content.value)
+            local diff = compare(want, block)
             if diff.difference_count < (best_count or math.huge) then
                 best, best_count = { block = block, diff = diff }, diff.difference_count
             end
@@ -316,7 +317,7 @@ local function closest_diff(want, derived)
     return best
 end
 
-local function refresh_badges(tables)
+local function current_outputs()
     -- Old outputs remain on the canvas after a failure or edit. Only a
     -- current producer and current derived inputs can verify a Want.
     local checked, visiting = {}, {}
@@ -348,87 +349,95 @@ local function refresh_badges(tables)
         checked[block.id] = current
         return current
     end
-    local wants_by_hash = {}
+    return current_output
+end
+
+local function refresh_badges(tables, current_output, compare)
+    local derived, by_hash, verified = {}, {}, {}
     for _, block in ipairs(tables) do
-        block.badge = nil
-        if block.role == "want" and block.head_sha256 then
-            local wants = wants_by_hash[block.head_sha256] or {}
-            table.insert(wants, block)
-            wants_by_hash[block.head_sha256] = wants
-        end
-    end
-    local matched_by = {}
-    for _, block in ipairs(tables) do
-        local wants = block.role == "derived" and block.head_sha256 and current_output(block)
-            and wants_by_hash[block.head_sha256]
-        if wants then
-            local names = {}
-            for _, want in ipairs(wants) do
-                table.insert(names, "#" .. want.id)
-                matched_by[want.id] = matched_by[want.id] or {}
-                table.insert(matched_by[want.id], "#" .. block.id)
-            end
-            block.badge = {
-                text = "✓ VERIFIED", tone = "ok",
-                hint = "Same rows, columns and types as want table " .. table.concat(names, ", ") .. ".",
-            }
-        end
-    end
-    local derived = {}
-    for _, block in ipairs(tables) do
-        if block.role == "derived" and block.head_sha256 and current_output(block) and block.content
-            and block.content.kind == "table" then
+        block.badge, block.diff_action, block.diff_bridge = nil, nil, nil
+        if block.role == "derived" and block.head_sha256 and current_output(block) then
             table.insert(derived, block)
+            local matches = by_hash[block.head_sha256] or {}
+            table.insert(matches, block)
+            by_hash[block.head_sha256] = matches
         end
     end
-    for _, block in ipairs(tables) do
-        if block.role == "want" then
-            if matched_by[block.id] then
-                block.badge = {
-                    text = "✓ VERIFIED", tone = "ok",
-                    hint = "Derived table " .. table.concat(matched_by[block.id], ", ") .. " matches this exactly.",
-                }
+    document.want_diff_view = nil
+    local open = document.want_diff
+    for _, want in ipairs(tables) do
+        if want.role == "want" and want.head_sha256 then
+            local pair = document.bridge_pairs[want.id]
+            local result = pair and pair.result
+            local exact
+            if pair then
+                if result and result.head_sha256 == want.head_sha256 then exact = { result } end
             else
-                local closest = block.head_sha256 and closest_diff(block, derived)
+                exact = by_hash[want.head_sha256]
+            end
+            if exact then
+                local names = {}
+                for _, output in ipairs(exact) do
+                    table.insert(names, "#" .. output.id)
+                    verified[output.id] = verified[output.id] or {}
+                    table.insert(verified[output.id], "#" .. want.id)
+                end
+                want.badge = { text = "✓ VERIFIED", tone = "ok",
+                    hint = "Derived table " .. table.concat(names, ", ") .. " matches this exactly." }
+            else
+                local closest
+                if result and result.head_sha256 then
+                    closest = { block = result, diff = compare(want, result) }
+                elseif not pair then
+                    closest = closest_diff(want, derived, compare)
+                end
                 if closest and not closest.diff.equal then
-                    local full = format_diff(closest.diff, block)
-                    block.badge = {
-                        text = short_diff(full, 44),
-                        tone = "warn",
-                        hint = string.format(
-                            "Compared with derived Table #%d%s: %s",
-                            closest.block.id,
-                            closest.block.title and (" (" .. closest.block.title .. ")") or "",
-                            full),
-                    }
+                    local full = format_diff(closest.diff, want)
+                    want.badge = { text = short_diff(full, 44), tone = "warn",
+                        hint = "Compared with derived " .. table_name(closest.block) .. ": " .. full }
+                    want.diff_action = "Show differences"
+                    want.diff_bridge = pair and pair.bridge_id
+                    if not pair and open and open.id == want.id and open.diff_open then
+                        local described = comparison.describe(want, closest.block, closest.diff, true)
+                        closest.block.diff_marks = closest.block.diff_marks or described.actual
+                        document.want_diff_view, open.diff_index =
+                            comparison.view(want, closest.block, described, open.diff_index)
+                    end
                 else
-                    block.badge = {
-                        text = "no match yet", tone = "warn",
-                        hint = "No derived table has exactly these rows, columns and types yet.",
-                    }
+                    want.badge = { text = pair and (pair.problem or "Not run yet") or "no match yet", tone = "warn",
+                        hint = pair and "Run the bridge’s last step to compare its result with this table."
+                            or "No current derived table matches these rows, columns and types yet." }
                 end
             end
         end
     end
+    for _, block in ipairs(derived) do
+        if verified[block.id] then
+            block.badge = { text = "✓ VERIFIED", tone = "ok",
+                hint = "Same rows, columns and types as want table " .. table.concat(verified[block.id], ", ") .. "." }
+        end
+    end
+    if open and not document.want_diff_view then document.want_diff = nil end
 end
 
 local function refresh_view()
     local tables = {}
     for _, block in ipairs(document.blocks) do
         if block.kind == "table" then
+            block.diff_marks = nil
             table.insert(tables, block)
         end
     end
     table.sort(tables, function(left, right)
         return left.id < right.id
     end)
-    refresh_badges(tables)
     if examples then
         examples.refresh()
     end
-    if bridge then
-        bridge.refresh()
-    end
+    local current_output = current_outputs()
+    local compare = comparison.begin_refresh()
+    bridge.refresh(compare, current_output)
+    refresh_badges(tables, current_output, compare)
     for _, block in ipairs(document.blocks) do
         block.label, block.detail = block_label(block)
         if block.kind == "code" then
@@ -463,63 +472,7 @@ local function refresh_view()
     end
     document.ui_scale_label = string.format("%d%%", math.floor(document.ui_scale * 100 + 0.5))
     document.can_undo_delete = #document.deleted_history > 0
-    -- Longest dependency path gives inputs, transforms and outputs a stable
-    -- reading order. The projection never changes saved spatial positions.
-    local by_id, incoming, ranks, visible = {}, {}, {}, {}
-    for _, block in ipairs(document.blocks) do
-        if not block.hidden then
-            by_id[block.id], incoming[block.id], ranks[block.id] = block, 0, 0
-            table.insert(visible, block)
-        end
-    end
-    for _, arrow in ipairs(document.arrows) do
-        if by_id[arrow.from] and by_id[arrow.to] and by_id[arrow.from].kind ~= "text" then
-            incoming[arrow.to] = incoming[arrow.to] + 1
-        end
-    end
-    local queue = {}
-    for _, block in ipairs(visible) do
-        if incoming[block.id] == 0 then table.insert(queue, block.id) end
-    end
-    local index = 1
-    while index <= #queue do
-        local id = queue[index]
-        index = index + 1
-        for _, arrow in ipairs(document.arrows) do
-            if arrow.from == id and by_id[arrow.to] and by_id[id].kind ~= "text" then
-                ranks[arrow.to] = math.max(ranks[arrow.to], ranks[id] + 1)
-                incoming[arrow.to] = incoming[arrow.to] - 1
-                if incoming[arrow.to] == 0 then table.insert(queue, arrow.to) end
-            end
-        end
-    end
-    local max_rank = 0
-    for _, block in ipairs(visible) do
-        if block.role ~= "want" and block.role ~= "derived" then
-            max_rank = math.max(max_rank, ranks[block.id])
-        end
-    end
-    for _, block in ipairs(visible) do
-        if block.role == "want" or block.role == "derived" then
-            local has_output = false
-            for _, arrow in ipairs(document.arrows) do
-                if arrow.from == block.id and by_id[arrow.to] then has_output = true; break end
-            end
-            if not has_output then ranks[block.id] = math.max(ranks[block.id], max_rank + 1) end
-        end
-    end
-    table.sort(visible, function(a, b)
-        if ranks[a.id] ~= ranks[b.id] then return ranks[a.id] < ranks[b.id] end
-        local function priority(block)
-            if block.kind == "table" and (block.role == "input" or block.role == "have") then return 0 end
-            if block.kind == "text" then return 1 end
-            return 2
-        end
-        if priority(a) ~= priority(b) then return priority(a) < priority(b) end
-        return a.id < b.id
-    end)
-    document.flow_order = {}
-    for _, block in ipairs(visible) do table.insert(document.flow_order, block.id) end
+    notebook.refresh(document, current_output)
     if bridge then
         bridge.order()
     end
@@ -667,6 +620,20 @@ local function update_one(message)
         bridge.toggle_auto_run(message.bridge_id, message.enabled)
     elseif kind == "set_bridge_diff" then
         bridge.set_diff(message.bridge_id, message.action)
+    elseif kind == "set_want_diff" then
+        local want = find_block(message.id)
+        if want and want.diff_action and not want.diff_bridge then
+            if message.action == "open" then
+                for _, item in ipairs(document.bridges) do item.diff_open = false end
+            end
+            local state = document.want_diff
+            if not state or state.id ~= want.id then state = { id = want.id } end
+            comparison.navigate(state, message.action, true)
+            document.want_diff = state.diff_open and state or nil
+        end
+    elseif kind == "toggle_flow_preview" then
+        local block = find_block(message.id)
+        if block and block.kind ~= "code" then block.flow_expanded = not block.flow_expanded end
     elseif kind == "set_flow_mode" then
         document.flow_mode = message.enabled
     elseif kind == "set_technical" then
@@ -913,6 +880,7 @@ function restore_workspace(saved)
         zoom = saved.viewport.zoom }
     document.blocks, document.arrows, document.run_requests = {}, {}, {}
     document.selection, document.role_question, document.active_bridge = {}, nil, nil
+    document.want_diff = nil
     document.next_id, document.next_arrow_id = 1, 1
     local ids = {}
     for _, entry in ipairs(saved.blocks) do

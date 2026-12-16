@@ -13,7 +13,7 @@ use egui::{
     Sense, Stroke, Vec2,
 };
 
-use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunState, Tone};
+use crate::app::{Badge, BlockContent, CanvasBlock, Msg, RenderSnapshot, RunState, Tone};
 use crate::cas::BlockKind;
 
 const INPUT_ARROW: Color32 = Color32::from_rgb(120, 160, 210);
@@ -284,13 +284,16 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                 );
                                 ui.painter().galley(badge_rect.min, galley, color);
                                 label_clip.max.x = badge_rect.min.x - 10.0;
-                                if let Some(hint) = &badge.hint {
-                                    ui.interact(
-                                        badge_rect,
-                                        egui::Id::new(("badge", b.id)),
-                                        Sense::hover(),
-                                    )
-                                    .on_hover_text(hint);
+                                let sense = if b.diff_action.is_some() {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                };
+                                let badge = ui
+                                    .interact(badge_rect, egui::Id::new(("badge", b.id)), sense)
+                                    .on_hover_text(badge.hint.as_deref().unwrap_or(&badge.text));
+                                if badge.clicked() {
+                                    msgs.push(b.open_comparison());
                                 }
                             }
                             ui.painter().with_clip_rect(label_clip).text(
@@ -631,111 +634,140 @@ pub(crate) fn render_block_content(
             }
         }
         BlockContent::Table(table) => {
-            if edit_mode {
-                ui.horizontal(|ui| {
-                    if ui.small_button("+ row").clicked() {
-                        msgs.push(Msg::AddTableRow(block.id));
-                    }
-                    if ui.small_button("+ column").clicked() {
-                        msgs.push(Msg::AddTableColumn(block.id));
-                    }
-                });
-            }
-            if !edit_mode
-                && table.columns.is_empty()
-                && let Some(hint) = &block.empty_hint
-            {
-                ui.label(RichText::new(hint).weak());
-            }
-            // Only visible rows get widgets; cell messages carry small deltas
-            // back to the Lua-owned draft instead of copying the whole table.
-            egui::ScrollArea::both()
-                .id_salt(("table-scroll", block.id))
-                .max_height(size.y)
-                .auto_shrink([false, true])
-                .show_rows(ui, 22.0, table.rows.len() + 1, |ui, rows| {
-                    egui::Grid::new(("table-grid", block.id))
-                        .striped(false)
-                        .min_col_width(104.0)
-                        .show(ui, |ui| {
-                            for row_index in rows {
-                                if row_index == 0 {
-                                    for (column_index, column) in table.columns.iter().enumerate() {
-                                        if edit_mode {
-                                            let mut value = column.clone();
-                                            let changed = ui
-                                                .push_id(("header", column_index), |ui| {
-                                                    ui.add_sized(
-                                                        [104.0, 22.0],
-                                                        egui::TextEdit::singleline(&mut value),
-                                                    )
-                                                    .changed()
-                                                })
-                                                .inner;
-                                            if changed {
-                                                msgs.push(Msg::RenameTableColumn {
-                                                    id: block.id,
-                                                    column: column_index,
-                                                    value,
-                                                });
-                                            }
-                                        } else {
-                                            aligned_cell(
-                                                ui,
-                                                RichText::new(column).strong(),
-                                                block
-                                                    .numeric_columns
-                                                    .get(column_index)
-                                                    .copied()
-                                                    .unwrap_or(false),
-                                            );
-                                        }
-                                    }
-                                } else if let Some(row) = table.rows.get(row_index - 1) {
-                                    for column_index in 0..table.columns.len() {
-                                        let cell =
-                                            row.get(column_index).map(String::as_str).unwrap_or("");
-                                        if edit_mode {
-                                            let mut value = cell.to_owned();
-                                            let changed = ui
-                                                .push_id(
-                                                    ("cell", row_index - 1, column_index),
-                                                    |ui| {
-                                                        ui.add_sized(
-                                                            [104.0, 22.0],
-                                                            egui::TextEdit::singleline(&mut value),
-                                                        )
-                                                        .changed()
-                                                    },
-                                                )
-                                                .inner;
-                                            if changed {
-                                                msgs.push(Msg::SetTableCell {
-                                                    id: block.id,
-                                                    row: row_index - 1,
-                                                    column: column_index,
-                                                    value,
-                                                });
-                                            }
-                                        } else {
-                                            aligned_cell(
-                                                ui,
-                                                RichText::new(cell).monospace(),
-                                                block
-                                                    .numeric_columns
-                                                    .get(column_index)
-                                                    .copied()
-                                                    .unwrap_or(false),
-                                            );
-                                        }
-                                    }
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
+            render_table(ui, block, table, edit_mode, size.y, table.rows.len(), msgs);
         }
     }
+}
+
+pub(crate) fn render_table(
+    ui: &mut egui::Ui,
+    block: &CanvasBlock,
+    table: &crate::app::TableData,
+    edit_mode: bool,
+    height: f32,
+    row_count: usize,
+    msgs: &mut Vec<Msg>,
+) {
+    if edit_mode {
+        ui.horizontal(|ui| {
+            if ui.small_button("+ row").clicked() {
+                msgs.push(Msg::AddTableRow(block.id));
+            }
+            if ui.small_button("+ column").clicked() {
+                msgs.push(Msg::AddTableColumn(block.id));
+            }
+        });
+    }
+    if !edit_mode
+        && table.columns.is_empty()
+        && let Some(hint) = &block.empty_hint
+    {
+        ui.label(RichText::new(hint).weak());
+    }
+    let marks = block.diff_marks.as_ref().filter(|_| !edit_mode);
+    if let Some(caption) = marks.and_then(|marks| marks.caption.as_deref()) {
+        ui.label(RichText::new(caption).small().color(WARN_COLOR));
+    }
+    // Only visible rows get widgets; cell messages carry small deltas
+    // back to the Lua-owned draft instead of copying the whole table.
+    egui::ScrollArea::both()
+        .id_salt(("table-scroll", block.id))
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show_rows(ui, 22.0, row_count + 1, |ui, rows| {
+            egui::Grid::new(("table-grid", block.id))
+                .striped(false)
+                .min_col_width(104.0)
+                .show(ui, |ui| {
+                    for row_index in rows {
+                        if row_index == 0 {
+                            for (column_index, column) in table.columns.iter().enumerate() {
+                                if edit_mode {
+                                    let mut value = column.clone();
+                                    let changed = ui
+                                        .push_id(("header", column_index), |ui| {
+                                            ui.add_sized(
+                                                [104.0, 22.0],
+                                                egui::TextEdit::singleline(&mut value),
+                                            )
+                                            .changed()
+                                        })
+                                        .inner;
+                                    if changed {
+                                        msgs.push(Msg::RenameTableColumn {
+                                            id: block.id,
+                                            column: column_index,
+                                            value,
+                                        });
+                                    }
+                                } else {
+                                    aligned_cell(
+                                        ui,
+                                        RichText::new(column).strong(),
+                                        block
+                                            .numeric_columns
+                                            .get(column_index)
+                                            .copied()
+                                            .unwrap_or(false),
+                                        marks.and_then(|marks| marks.column(column_index)),
+                                        false,
+                                        false,
+                                    );
+                                }
+                            }
+                        } else if let Some(row) = table.rows.get(row_index - 1) {
+                            let cell_marks =
+                                marks.map_or(&[][..], |marks| marks.row_cells(row_index - 1));
+                            let row_mark = marks.and_then(|marks| marks.row(row_index - 1));
+                            for column_index in 0..table.columns.len() {
+                                let cell = row.get(column_index).map(String::as_str).unwrap_or("");
+                                if edit_mode {
+                                    let mut value = cell.to_owned();
+                                    let changed = ui
+                                        .push_id(("cell", row_index - 1, column_index), |ui| {
+                                            ui.add_sized(
+                                                [104.0, 22.0],
+                                                egui::TextEdit::singleline(&mut value),
+                                            )
+                                            .changed()
+                                        })
+                                        .inner;
+                                    if changed {
+                                        msgs.push(Msg::SetTableCell {
+                                            id: block.id,
+                                            row: row_index - 1,
+                                            column: column_index,
+                                            value,
+                                        });
+                                    }
+                                } else {
+                                    let badge = cell_marks
+                                        .iter()
+                                        .find(|mark| mark.column == column_index)
+                                        .map(|mark| &mark.badge)
+                                        .or(row_mark)
+                                        .or_else(|| {
+                                            marks.and_then(|marks| marks.column(column_index))
+                                        });
+                                    aligned_cell(
+                                        ui,
+                                        RichText::new(cell).monospace(),
+                                        block
+                                            .numeric_columns
+                                            .get(column_index)
+                                            .copied()
+                                            .unwrap_or(false),
+                                        badge,
+                                        marks.is_some(),
+                                        false,
+                                    );
+                                }
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 fn render_text_or_code(
@@ -769,15 +801,57 @@ fn render_text_or_code(
     }
 }
 
-fn aligned_cell(ui: &mut egui::Ui, text: RichText, right: bool) {
+pub(crate) const TABLE_CELL_WIDTH: f32 = 104.0;
+pub(crate) const TABLE_ROW_HEIGHT: f32 = 22.0;
+
+pub(crate) fn aligned_cell(
+    ui: &mut egui::Ui,
+    text: RichText,
+    right: bool,
+    mark: Option<&Badge>,
+    compared: bool,
+    selected: bool,
+) {
     let direction = if right {
         Layout::right_to_left(Align::Center)
     } else {
         Layout::left_to_right(Align::Center)
     };
-    ui.allocate_ui_with_layout(Vec2::new(104.0, 22.0), direction, |ui| {
-        ui.label(text);
-    });
+    let brush = ui.painter().clone();
+    let background = brush.add(egui::Shape::Noop);
+    let response = ui
+        .allocate_ui_with_layout(
+            Vec2::new(TABLE_CELL_WIDTH, TABLE_ROW_HEIGHT),
+            direction,
+            |ui| {
+                ui.set_width(TABLE_CELL_WIDTH);
+                ui.add(egui::Label::new(text).truncate());
+            },
+        )
+        .response;
+    if let Some(color) = mark
+        .map(|mark| tone_color(mark.tone))
+        .or(compared.then_some(OK_COLOR))
+    {
+        brush.set(
+            background,
+            egui::Shape::rect_filled(
+                response.rect,
+                2.0,
+                color.gamma_multiply(if mark.is_some() { 0.23 } else { 0.08 }),
+            ),
+        );
+    }
+    if selected {
+        brush.rect_stroke(
+            response.rect,
+            2.0,
+            Stroke::new(1.0_f32, Color32::LIGHT_BLUE),
+        );
+    }
+    if let Some(mark) = mark {
+        response.on_hover_text(&mark.text);
+    }
 }
 
 /// Route vertically stacked blocks through the gap between them. Edges that

@@ -124,9 +124,15 @@ pub fn diff_tables(
                 })
         })
         .collect();
-    let common_columns: Vec<&TableColumn> = expected_columns
+    let common_columns: Vec<_> = expected_names
         .iter()
-        .filter(|column| actual_names.contains(&column.name.as_str()))
+        .enumerate()
+        .filter_map(|(expected_index, name)| {
+            let actual_index = actual_names
+                .iter()
+                .position(|candidate| candidate == name)?;
+            Some((*name, expected_index, actual_index))
+        })
         .collect();
     let column_order_mismatch = expected_names
         .iter()
@@ -143,15 +149,7 @@ pub fn diff_tables(
     for row_index in 0..expected_rows.len().max(actual_rows.len()) {
         let expected_row = expected_rows.get(row_index);
         let actual_row = actual_rows.get(row_index);
-        for column in &common_columns {
-            let expected_index = expected_columns
-                .iter()
-                .position(|candidate| candidate.name == column.name)
-                .expect("column came from expected schema");
-            let actual_index = actual_columns
-                .iter()
-                .position(|candidate| candidate.name == column.name)
-                .expect("column is shared");
+        for &(name, expected_index, actual_index) in &common_columns {
             let expected_value = expected_row
                 .and_then(|row| row.get(expected_index))
                 .map(cell_string);
@@ -161,7 +159,7 @@ pub fn diff_tables(
             if expected_value != actual_value {
                 cell_differences.push(CellDifference {
                     row: row_index,
-                    column: column.name.clone(),
+                    column: name.to_owned(),
                     expected: expected_value,
                     actual: actual_value,
                 });

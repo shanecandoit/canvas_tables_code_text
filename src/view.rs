@@ -78,6 +78,9 @@ pub fn render(
     }
     render_status(ctx, model, status_message);
     render_role_question(ctx, model, msgs);
+    if !model.flow_mode {
+        crate::flow::comparison::show(ctx, model, msgs);
+    }
 
     render_scale_controls(ctx, model, msgs);
     canvas_rect

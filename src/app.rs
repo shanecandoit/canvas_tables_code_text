@@ -67,6 +67,53 @@ pub struct CanvasBlock {
     pub inputs_hint: String,
     pub empty_hint: Option<String>,
     pub numeric_columns: Vec<bool>,
+    pub flow: FlowCell,
+    pub diff_marks: Option<TableDiffMarks>,
+    pub diff_action: Option<String>,
+    pub diff_bridge: Option<String>,
+}
+
+impl CanvasBlock {
+    pub(crate) fn open_comparison(&self) -> Msg {
+        match &self.diff_bridge {
+            Some(bridge_id) => Msg::SetBridgeDiff {
+                bridge_id: bridge_id.clone(),
+                action: "open".into(),
+            },
+            None => Msg::SetWantDiff {
+                id: self.id,
+                action: "open".into(),
+            },
+        }
+    }
+}
+
+/// Notebook grouping and cell presentation are projected by Lua.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FlowSection {
+    pub title: Option<String>,
+    pub blocks: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FlowCell {
+    pub title: String,
+    pub marker: Option<Badge>,
+    #[serde(default)]
+    pub chips: Vec<FlowChip>,
+    pub hint: Option<String>,
+    pub rows: Option<usize>,
+    pub table_summary: Option<String>,
+    pub toggle_preview: Option<String>,
+    pub note_preview: Option<String>,
+    pub output_status: Option<Badge>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FlowChip {
+    pub text: String,
+    pub hint: String,
+    pub target: Option<u64>,
 }
 
 /// How a status should look. Lua picks it; the view maps it to a color.
@@ -199,6 +246,8 @@ pub struct RenderSnapshot {
     /// role words back into the labels.
     pub technical: bool,
     pub flow_order: Vec<u64>,
+    pub flow_sections: Vec<FlowSection>,
+    pub want_diff_view: Option<TableComparisonView>,
     pub can_undo_delete: bool,
     /// Example frames drawn behind their member blocks.
     pub examples: Vec<ExampleFrame>,
@@ -228,6 +277,17 @@ pub struct BridgeView {
     pub step_ids: Vec<u64>,
     #[serde(default)]
     pub want_id: Option<u64>,
+    #[serde(default)]
+    pub have_label: String,
+    pub have_hint: Option<String>,
+    #[serde(default)]
+    pub want_label: String,
+    #[serde(default)]
+    pub intro_ids: Vec<u64>,
+    #[serde(default)]
+    pub step_groups: Vec<BridgeStepGroup>,
+    #[serde(default)]
+    pub other_ids: Vec<u64>,
     /// Per-step progress chips, keyed by step block id as a string.
     #[serde(default)]
     pub step_chips: std::collections::BTreeMap<String, String>,
@@ -238,7 +298,7 @@ pub struct BridgeView {
     #[serde(default)]
     pub diff_action: String,
     #[serde(default)]
-    pub diff_view: Option<BridgeDiffView>,
+    pub diff_view: Option<TableComparisonView>,
     #[serde(default)]
     pub paired_label: String,
     #[serde(default)]
@@ -247,15 +307,84 @@ pub struct BridgeView {
     pub auto_run: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BridgeStepGroup {
+    pub step: u64,
+    pub blocks: Vec<u64>,
+    pub earlier: Option<usize>,
+    pub later: Option<usize>,
+}
+
 /// The currently selected difference, with its explanation supplied by Lua.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct BridgeDiffView {
+pub struct TableComparisonView {
     pub position: String,
     pub description: String,
     pub expected: String,
     pub actual: String,
     pub explanation: String,
     pub has_multiple: bool,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub expected_id: Option<u64>,
+    pub actual_id: Option<u64>,
+    #[serde(default)]
+    pub expected_marks: TableDiffMarks,
+    #[serde(default)]
+    pub actual_marks: TableDiffMarks,
+    pub row: Option<usize>,
+    pub expected_column: Option<usize>,
+    pub actual_column: Option<usize>,
+    pub revision: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TableDiffMarks {
+    pub columns: Vec<DiffColumn>,
+    pub cells: Vec<DiffCell>,
+    pub unpaired: Option<DiffRows>,
+    pub caption: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiffColumn {
+    pub column: usize,
+    pub badge: Badge,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiffCell {
+    pub column: usize,
+    pub row: usize,
+    pub badge: Badge,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiffRows {
+    pub start: usize,
+    pub badge: Badge,
+}
+
+impl TableDiffMarks {
+    pub(crate) fn column(&self, column: usize) -> Option<&Badge> {
+        self.columns
+            .iter()
+            .find(|mark| mark.column == column)
+            .map(|mark| &mark.badge)
+    }
+
+    pub(crate) fn row_cells(&self, row: usize) -> &[DiffCell] {
+        let start = self.cells.partition_point(|cell| cell.row < row);
+        let end = self.cells.partition_point(|cell| cell.row <= row);
+        &self.cells[start..end]
+    }
+
+    pub(crate) fn row(&self, row: usize) -> Option<&Badge> {
+        self.unpaired
+            .as_ref()
+            .filter(|mark| row >= mark.start)
+            .map(|mark| &mark.badge)
+    }
 }
 
 fn default_true() -> bool {
@@ -330,6 +459,10 @@ pub(crate) struct LuaDocument {
     #[serde(default)]
     pub flow_order: Vec<u64>,
     #[serde(default)]
+    pub flow_sections: Vec<FlowSection>,
+    #[serde(default)]
+    pub want_diff_view: Option<TableComparisonView>,
+    #[serde(default)]
     pub can_undo_delete: bool,
     #[serde(default)]
     pub examples: Vec<ExampleFrame>,
@@ -387,6 +520,11 @@ pub(crate) struct LuaBlock {
     pub inputs_hint: String,
     #[serde(default)]
     pub empty_hint: Option<String>,
+    #[serde(default)]
+    pub flow: FlowCell,
+    pub diff_marks: Option<TableDiffMarks>,
+    pub diff_action: Option<String>,
+    pub diff_bridge: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -407,6 +545,7 @@ pub enum Msg {
     },
     AlignBlocks,
     SetFlowMode(bool),
+    ToggleFlowPreview(u64),
     /// View → Show technical details: Lua swaps in technical labels.
     SetTechnical(bool),
     /// Set a table's role from the header picker; Lua validates the choice.
@@ -470,6 +609,10 @@ pub enum Msg {
     SetBridgeAutoRun {
         bridge_id: String,
         enabled: bool,
+    },
+    SetWantDiff {
+        id: u64,
+        action: String,
     },
     SetBridgeDiff {
         bridge_id: String,
@@ -560,6 +703,7 @@ impl Msg {
             Self::ImportTable { .. } => "import_table",
             Self::AlignBlocks => "align_blocks",
             Self::SetFlowMode(_) => "set_flow_mode",
+            Self::ToggleFlowPreview(_) => "toggle_flow_preview",
             Self::SetTechnical(_) => "set_technical",
             Self::SetRole { .. } => "set_role",
             Self::NewExample => "new_example",
@@ -574,6 +718,7 @@ impl Msg {
             Self::BridgeForm { .. } => "bridge_form",
             Self::SetBridgeAutoRun { .. } => "set_bridge_auto_run",
             Self::SetBridgeDiff { .. } => "set_bridge_diff",
+            Self::SetWantDiff { .. } => "set_want_diff",
             Self::DeleteExample { .. } => "delete_example",
             Self::FitAll { .. } => "fit_all",
             Self::ActualSize { .. } => "actual_size",
@@ -666,6 +811,10 @@ impl RenderSnapshot {
                         inputs_hint: block.inputs_hint,
                         empty_hint: block.empty_hint,
                         numeric_columns,
+                        flow: block.flow,
+                        diff_marks: block.diff_marks,
+                        diff_action: block.diff_action,
+                        diff_bridge: block.diff_bridge,
                     }
                 })
                 .collect(),
@@ -681,6 +830,8 @@ impl RenderSnapshot {
             flow_mode: document.flow_mode,
             technical: document.technical,
             flow_order: document.flow_order,
+            flow_sections: document.flow_sections,
+            want_diff_view: document.want_diff_view,
             can_undo_delete: document.can_undo_delete,
             examples: document.examples,
             bridges: document.bridges,

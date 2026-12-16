@@ -8,12 +8,14 @@ use std::collections::HashMap;
 
 use egui::{Align, Color32, FontId, Key, Layout, Pos2, Rect, RichText, Stroke, Vec2};
 
-use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunStatus, TableData, Tone};
+use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, Tone};
 use crate::canvas::{
     render_block_content, render_inputs_menu, render_role_picker, render_run_status,
-    render_snippets_menu, role_color,
+    render_snippets_menu, render_table, role_color,
 };
 use crate::cas::BlockKind;
+
+pub(crate) mod comparison;
 
 /// Reading column width at 100% UI scale.
 const MAX_COLUMN: f32 = 960.0;
@@ -25,8 +27,6 @@ const CELL_GAP: f32 = 20.0;
 const CARD_MARGIN: f32 = 12.0;
 /// Rows shown in a table preview before **Show all**.
 const TABLE_PREVIEW_ROWS: usize = 5;
-/// Lines shown in a collapsed note before **more**.
-const NOTE_PREVIEW_LINES: usize = 6;
 
 const OK_COLOR: Color32 = Color32::from_rgb(110, 190, 140);
 const ERROR_COLOR: Color32 = Color32::from_rgb(235, 110, 100);
@@ -44,47 +44,38 @@ fn tone_color(tone: Tone) -> Color32 {
     }
 }
 
-/// What the status gutter shows for a cell: a symbol, its colour and a
-/// hover explanation. Empty text means no marker.
-fn status_marker(block: &CanvasBlock) -> (&'static str, Color32, String) {
-    match block.kind {
-        BlockKind::Text => ("", MUTED_COLOR, String::new()),
-        BlockKind::Code => match block.run.as_ref().map(|run| run.status) {
-            Some(RunStatus::Ok) => ("✓", OK_COLOR, "Run finished".to_owned()),
-            Some(RunStatus::Error) => (
-                "✗",
-                ERROR_COLOR,
-                "Run failed; click to see the error".to_owned(),
-            ),
-            Some(RunStatus::Running) => ("…", BUSY_COLOR, "Running".to_owned()),
-            Some(RunStatus::Stale) => ("·", WARN_COLOR, "Out of date; run again".to_owned()),
-            _ => ("·", MUTED_COLOR, "Not run yet".to_owned()),
-        },
-        BlockKind::Table => match &block.badge {
-            Some(badge) if badge.tone == Tone::Ok => ("✓", OK_COLOR, badge.text.clone()),
-            Some(badge) if badge.text.starts_with('✗') => ("✗", ERROR_COLOR, badge.text.clone()),
-            _ => ("", MUTED_COLOR, String::new()),
-        },
-    }
-}
-
 fn jump_id() -> egui::Id {
     egui::Id::new("flow-jump")
 }
 
-fn expand_id(kind: &str, block: u64) -> egui::Id {
-    egui::Id::new((kind, block))
+fn take_jump(ctx: &egui::Context) -> Option<u64> {
+    ctx.data_mut(|data| {
+        let jump = data.get_temp(jump_id());
+        data.remove::<u64>(jump_id());
+        jump
+    })
 }
 
-fn title_of(block: &CanvasBlock) -> String {
-    if let Some(title) = block.title.as_deref().filter(|title| !title.is_empty()) {
-        return title.to_owned();
+fn request_jump(ctx: &egui::Context, id: u64) {
+    ctx.data_mut(|data| data.insert_temp(jump_id(), id));
+    ctx.request_repaint();
+}
+
+fn focus_card(ui: &mut egui::Ui, card: Rect, jump: Option<u64>, id: u64, scroll: bool) {
+    if jump == Some(id) {
+        ui.painter()
+            .rect_stroke(card, 3.0, Stroke::new(1.0_f32, Color32::LIGHT_BLUE));
+        if scroll {
+            ui.scroll_to_rect(card, Some(Align::Center));
+        }
     }
-    match block.kind {
-        BlockKind::Text => "Text".to_owned(),
-        BlockKind::Code => "Code".to_owned(),
-        BlockKind::Table => "Table".to_owned(),
-    }
+}
+
+fn section_heading(ui: &mut egui::Ui, side: f32, title: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(side + STATUS_GUTTER);
+        ui.label(RichText::new(title).strong().color(MUTED_COLOR));
+    });
 }
 
 /// The active bridge shown in Flow, if any.
@@ -110,21 +101,23 @@ fn render_card(
         Layout::left_to_right(Align::Min),
         |ui| {
             ui.add_space(side);
-            let (symbol, color, hint) = status_marker(block);
             ui.allocate_ui_with_layout(
                 Vec2::new(STATUS_GUTTER, 24.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    if symbol.is_empty() {
+                    let Some(marker) = &block.flow.marker else {
                         return;
-                    }
+                    };
                     let marker = ui
-                        .add(egui::Button::new(RichText::new(symbol).color(color)).frame(false))
-                        .on_hover_text(hint);
+                        .add(
+                            egui::Button::new(
+                                RichText::new(&marker.text).color(tone_color(marker.tone)),
+                            )
+                            .frame(false),
+                        )
+                        .on_hover_text(marker.hint.as_deref().unwrap_or(&marker.text));
                     if marker.clicked() {
-                        ui.ctx().data_mut(|data| {
-                            data.insert_temp(jump_id(), block.id);
-                        });
+                        request_jump(ui.ctx(), block.id);
                     }
                 },
             );
@@ -133,7 +126,7 @@ fn render_card(
                 .stroke(Stroke::new(1.0_f32, Color32::from_gray(62)))
                 .inner_margin(egui::Margin::symmetric(CARD_MARGIN, 10.0))
                 .show(ui, |ui| {
-                    let inner = column - CARD_MARGIN * 2.0;
+                    let inner = (column - CARD_MARGIN * 2.0).max(1.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(inner, 0.0),
                         Layout::top_down(Align::Min),
@@ -162,7 +155,7 @@ fn render_card(
 
 /// The reading column's width and left margin for a ui of `available` width.
 fn column_metrics(available: f32) -> (f32, f32) {
-    let column = (available - STATUS_GUTTER * 2.0).clamp(160.0, MAX_COLUMN);
+    let column = (available - STATUS_GUTTER * 2.0).clamp(1.0, MAX_COLUMN);
     let used = STATUS_GUTTER + column + 12.0;
     let side = ((available - used) * 0.5).max(0.0);
     (column, side)
@@ -174,20 +167,15 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
     if let Some(bridge) = active_bridge(model) {
         render_bridge(&mut child, rect, model, bridge, msgs);
     } else {
-        render_column(&mut child, rect, model, &model.flow_order, msgs);
+        render_column(&mut child, model, msgs);
     }
+    comparison::show(child.ctx(), model, msgs);
 }
 
 /// The ordinary dependency-ordered column.
-fn render_column(
-    child: &mut egui::Ui,
-    _rect: Rect,
-    model: &RenderSnapshot,
-    order: &[u64],
-    msgs: &mut Vec<Msg>,
-) {
+fn render_column(child: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
     egui::ScrollArea::vertical()
-        .id_salt(("flow-scroll", order.len()))
+        .id_salt("flow-notebook")
         .auto_shrink([false, false])
         .show(child, |ui| {
             let available = ui.available_width();
@@ -200,24 +188,37 @@ fn render_column(
                 .filter(|b| !b.hidden)
                 .map(|b| (b.id, b))
                 .collect();
-            let jump = ui.ctx().data(|data| data.get_temp::<u64>(jump_id()));
+            let jump = take_jump(ui.ctx());
             ui.add_space(CELL_GAP * 0.5);
-            for id in order {
-                let Some(block) = blocks.get(id).copied() else {
-                    continue;
-                };
-                positions.insert(*id, positions.len());
-                let card_rect = render_card(ui, model, block, side, column, msgs);
-                cards.insert(*id, card_rect);
-                if jump == Some(block.id) {
-                    ui.scroll_to_rect(card_rect.expand2(Vec2::new(0.0, 48.0)), Some(Align::Center));
+            for (index, section) in model.flow_sections.iter().enumerate() {
+                if index > 0 || section.title.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(side + STATUS_GUTTER);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(column, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                if index > 0 {
+                                    ui.separator();
+                                }
+                                if let Some(title) = &section.title {
+                                    ui.label(RichText::new(title).strong().color(MUTED_COLOR));
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(8.0);
                 }
-                ui.add_space(CELL_GAP);
-            }
-            if jump.is_some() {
-                ui.ctx().data_mut(|data| {
-                    data.remove::<u64>(jump_id());
-                });
+                for id in &section.blocks {
+                    let Some(block) = blocks.get(id).copied() else {
+                        continue;
+                    };
+                    positions.insert(*id, positions.len());
+                    let card = render_card(ui, model, block, side, column, msgs);
+                    cards.insert(*id, card);
+                    focus_card(ui, card, jump, *id, true);
+                    ui.add_space(CELL_GAP);
+                }
             }
             let active = ui.ctx().pointer_hover_pos().and_then(|pointer| {
                 cards
@@ -248,6 +249,21 @@ fn render_bridge(
         .map(|b| (b.id, b))
         .collect();
 
+    let want = bridge.want_id.and_then(|id| blocks.get(&id).copied());
+    let pinned = rect.height() >= 660.0
+        && bridge.have_ids.len() <= 1
+        && !want.is_some_and(|block| block.edit_mode)
+        && !bridge.have_ids.iter().any(|id| {
+            blocks.get(id).is_some_and(|block| {
+                block.edit_mode
+                    || block
+                        .flow
+                        .rows
+                        .is_some_and(|rows| rows > TABLE_PREVIEW_ROWS)
+            })
+        });
+    let jump = take_jump(child.ctx());
+
     // Top: title, explicit pairing, and the pinned Have tables.
     egui::TopBottomPanel::top(egui::Id::new("bridge-have"))
         .frame(
@@ -258,53 +274,41 @@ fn render_bridge(
         .show_inside(child, |ui| {
             let available = ui.available_width();
             let (column, side) = column_metrics(available);
-            ui.allocate_ui_with_layout(
-                Vec2::new(available, 0.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(side + STATUS_GUTTER);
-                    ui.label(RichText::new(&bridge.title).strong().size(15.0));
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(&bridge.paired_label)
-                            .small()
-                            .color(MUTED_COLOR),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut auto_run = bridge.auto_run;
-                        if ui
-                            .checkbox(&mut auto_run, RichText::new("Auto-run steps").small())
-                            .on_hover_text(
-                                "After a step is committed, run the steps after it (committed code only, cached)",
-                            )
-                            .changed()
-                        {
-                            msgs.push(Msg::SetBridgeAutoRun {
-                                bridge_id: bridge.id.clone(),
-                                enabled: auto_run,
-                            });
-                        }
-                    });
-                },
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Starting data")
-                    .small()
-                    .strong()
-                    .color(MUTED_COLOR),
-            );
-            if bridge.have_ids.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(side + STATUS_GUTTER);
+                ui.label(RichText::new(&bridge.title).strong().size(15.0));
                 ui.label(
-                    RichText::new("No Have tables yet. Add a have table to the Example.")
+                    RichText::new(&bridge.paired_label)
                         .small()
-                        .color(WARN_COLOR),
+                        .color(MUTED_COLOR),
                 );
+                let mut auto_run = bridge.auto_run;
+                if ui
+                    .checkbox(&mut auto_run, RichText::new("Auto-run steps").small())
+                    .on_hover_text("Run later steps after committing changes to a step")
+                    .changed()
+                {
+                    msgs.push(Msg::SetBridgeAutoRun {
+                        bridge_id: bridge.id.clone(),
+                        enabled: auto_run,
+                    });
+                }
+            });
+            if let Some(hint) = &bridge.have_hint {
+                section_heading(ui, side, hint);
             }
-            for id in &bridge.have_ids {
-                if let Some(block) = blocks.get(id).copied() {
-                    render_card(ui, model, block, side, column, msgs);
-                    ui.add_space(6.0);
+            if pinned && !bridge.have_ids.is_empty() {
+                ui.label(
+                    RichText::new(&bridge.have_label)
+                        .small()
+                        .strong()
+                        .color(MUTED_COLOR),
+                );
+                for id in &bridge.have_ids {
+                    if let Some(block) = blocks.get(id).copied() {
+                        let card = render_card(ui, model, block, side, column, msgs);
+                        focus_card(ui, card, jump, *id, false);
+                    }
                 }
             }
         });
@@ -328,33 +332,32 @@ fn render_bridge(
                         Vec2::new(column, 0.0),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            ui.label(
-                                RichText::new("Expected result")
-                                    .small()
-                                    .strong()
-                                    .color(MUTED_COLOR),
-                            );
-                            if let Some(want) = bridge.want_id.and_then(|id| blocks.get(&id).copied()) {
-                                render_goal_card(ui, model, want, column, msgs);
-                            } else {
+                            if pinned {
                                 ui.label(
-                                    RichText::new(
-                                        "No Want table yet. Add a want table to the Example so the bridge can compare.",
-                                    )
-                                    .small()
-                                    .color(WARN_COLOR),
+                                    RichText::new(&bridge.want_label)
+                                        .small()
+                                        .strong()
+                                        .color(MUTED_COLOR),
                                 );
+                                if let Some(want) = want {
+                                    let card = render_goal_card(ui, want, column, msgs);
+                                    focus_card(ui, card, jump, want.id, false);
+                                }
                             }
                             if let Some(goal) = &bridge.goal {
                                 let color = tone_color(goal.tone);
                                 let text = RichText::new(&goal.text).strong().color(color);
                                 let response = if bridge.diff_available {
-                                    ui.add(egui::Button::new(text)).on_hover_text("Show differences")
+                                    ui.add(egui::Button::new(text))
+                                        .on_hover_text("Show differences")
                                 } else {
                                     ui.add(egui::Label::new(text))
                                 };
                                 if bridge.diff_available && response.clicked() {
-                                    msgs.push(Msg::SetBridgeDiff { bridge_id: bridge.id.clone(), action: "open".into() });
+                                    msgs.push(Msg::SetBridgeDiff {
+                                        bridge_id: bridge.id.clone(),
+                                        action: "open".into(),
+                                    });
                                 }
                                 if let Some(hint) = &goal.hint {
                                     response.on_hover_text(hint);
@@ -368,11 +371,7 @@ fn render_bridge(
                             }
                             if !bridge.suggestions.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new("Try:")
-                                            .small()
-                                            .color(MUTED_COLOR),
-                                    );
+                                    ui.label(RichText::new("Try:").small().color(MUTED_COLOR));
                                     for suggestion in &bridge.suggestions {
                                         let button = ui
                                             .add(egui::Button::new(
@@ -401,167 +400,72 @@ fn render_bridge(
     egui::CentralPanel::default()
         .frame(egui::Frame::none())
         .show_inside(child, |ui| {
-            let _ = rect;
             egui::ScrollArea::vertical()
-                .id_salt(("bridge-scroll", bridge.step_ids.len()))
-                .auto_shrink([false, true])
+                .id_salt(("bridge-scroll", &bridge.id))
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let available = ui.available_width();
-                    let (column, side) = column_metrics(available);
-                    let jump = ui.ctx().data(|data| data.get_temp::<u64>(jump_id()));
+                    let (column, side) = column_metrics(ui.available_width());
                     ui.add_space(CELL_GAP * 0.5);
+                    let cards = |ui: &mut egui::Ui, ids: &[u64], msgs: &mut Vec<Msg>| {
+                        for id in ids {
+                            if let Some(block) = blocks.get(id).copied() {
+                                let card = render_card(ui, model, block, side, column, msgs);
+                                focus_card(ui, card, jump, *id, true);
+                                ui.add_space(CELL_GAP);
+                            }
+                        }
+                    };
+                    cards(ui, &bridge.intro_ids, msgs);
+                    if !pinned && !bridge.have_ids.is_empty() {
+                        section_heading(ui, side, &bridge.have_label);
+                        cards(ui, &bridge.have_ids, msgs);
+                    }
                     add_step_row(ui, model, bridge, side, column, None, msgs);
-                    let mut step_index = 0usize;
-                    for id in &model.flow_order {
-                        let Some(block) = blocks.get(id).copied() else {
-                            continue;
-                        };
-                        let is_step = bridge.step_ids.contains(id);
-                        let is_want = bridge.want_id == Some(*id);
-                        if is_want || bridge.have_ids.contains(id) {
-                            continue;
-                        }
-                        if is_step {
-                            step_index += 1;
-                        }
-                        let card_rect = render_card(ui, model, block, side, column, msgs);
-                        if jump == Some(block.id) {
-                            ui.scroll_to_rect(
-                                card_rect.expand2(Vec2::new(0.0, 48.0)),
-                                Some(Align::Center),
-                            );
-                        }
-                        if is_step {
-                            let step = step_index;
-                            let chip = bridge
-                                .step_chips
-                                .get(&block.id.to_string())
-                                .cloned();
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(available, 0.0),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ui.add_space(side + STATUS_GUTTER);
-                                    if let Some(chip) = &chip {
-                                        chip_label(ui, chip);
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .small_button("Remove")
-                                            .on_hover_text(
-                                                "Remove this step from the bridge; its block stays on the Canvas",
-                                            )
-                                            .clicked()
-                                        {
-                                            msgs.push(Msg::RemoveBridgeStep {
-                                                bridge_id: bridge.id.clone(),
-                                                step_id: block.id,
-                                            });
-                                        }
-                                        if step < bridge.step_ids.len()
-                                            && ui
-                                                .small_button("↓")
-                                                .on_hover_text("Move this step later")
-                                                .clicked()
-                                        {
-                                            msgs.push(Msg::MoveBridgeStep {
-                                                bridge_id: bridge.id.clone(),
-                                                step_id: block.id,
-                                                to_index: step + 1,
-                                            });
-                                        }
-                                        if step > 1
-                                            && ui
-                                                .small_button("↑")
-                                                .on_hover_text("Move this step earlier")
-                                                .clicked()
-                                        {
-                                            msgs.push(Msg::MoveBridgeStep {
-                                                bridge_id: bridge.id.clone(),
-                                                step_id: block.id,
-                                                to_index: step - 1,
-                                            });
-                                        }
+                    for group in &bridge.step_groups {
+                        cards(ui, &group.blocks, msgs);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(side + STATUS_GUTTER);
+                            if let Some(chip) = bridge.step_chips.get(&group.step.to_string()) {
+                                chip_label(ui, chip);
+                            }
+                            for (index, label, hint) in [
+                                (group.earlier, "↑", "Move this step earlier"),
+                                (group.later, "↓", "Move this step later"),
+                            ] {
+                                if let Some(to_index) = index
+                                    && ui.small_button(label).on_hover_text(hint).clicked()
+                                {
+                                    msgs.push(Msg::MoveBridgeStep {
+                                        bridge_id: bridge.id.clone(),
+                                        step_id: group.step,
+                                        to_index,
                                     });
-                                },
-                            );
-                            ui.add_space(4.0);
-                            add_step_row(ui, model, bridge, side, column, Some(block.id), msgs);
-                        }
+                                }
+                            }
+                            if ui.small_button("Remove").on_hover_text(
+                                "Remove this step from the bridge; its block stays on the Canvas",
+                            ).clicked() {
+                                msgs.push(Msg::RemoveBridgeStep {
+                                    bridge_id: bridge.id.clone(), step_id: group.step,
+                                });
+                            }
+                        });
+                        ui.add_space(4.0);
+                        add_step_row(ui, model, bridge, side, column, Some(group.step), msgs);
                         ui.add_space(CELL_GAP);
                     }
-                    if jump.is_some() {
-                        ui.ctx().data_mut(|data| {
-                            data.remove::<u64>(jump_id());
-                        });
+                    if !pinned && let Some(want) = want {
+                        section_heading(ui, side, &bridge.want_label);
+                        cards(ui, &[want.id], msgs);
                     }
-                    ui.add_space(CELL_GAP);
+                    if !bridge.other_ids.is_empty() {
+                        section_heading(ui, side, "Other blocks");
+                        cards(ui, &bridge.other_ids, msgs);
+                    }
                 });
         });
 
     render_form_dialog(child.ctx(), model, bridge, msgs);
-    render_bridge_diff(child.ctx(), bridge, msgs);
-}
-
-/// Draw one difference at a time; the expected and actual values share a
-/// single scroll area so their positions cannot drift apart.
-fn render_bridge_diff(ctx: &egui::Context, bridge: &crate::app::BridgeView, msgs: &mut Vec<Msg>) {
-    let Some(diff) = &bridge.diff_view else {
-        return;
-    };
-    let mut open = true;
-    egui::Window::new("Compare expected and actual")
-        .id(egui::Id::new(("bridge-diff", &bridge.id)))
-        .open(&mut open)
-        .collapsible(false)
-        .default_width(560.0)
-        .show(ctx, |ui| {
-            ui.label(RichText::new(&diff.position).small());
-            ui.label(RichText::new(&diff.description).strong());
-            ui.add_space(8.0);
-            egui::ScrollArea::both()
-                .id_salt(("bridge-diff-values", &bridge.id))
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    egui::Grid::new(("bridge-diff-grid", &bridge.id))
-                        .min_col_width(200.0)
-                        .spacing(Vec2::new(20.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new("Expected").strong().color(OK_COLOR));
-                            ui.label(RichText::new("Actual").strong().color(ERROR_COLOR));
-                            ui.end_row();
-                            ui.label(&diff.expected);
-                            ui.label(&diff.actual);
-                            ui.end_row();
-                        });
-                });
-            if !diff.explanation.is_empty() {
-                ui.add_space(8.0);
-                ui.label(&diff.explanation);
-            }
-            if diff.has_multiple {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    for (label, action) in [
-                        ("Previous difference", "previous"),
-                        ("Next difference", "next"),
-                    ] {
-                        if ui.button(label).clicked() {
-                            msgs.push(Msg::SetBridgeDiff {
-                                bridge_id: bridge.id.clone(),
-                                action: action.into(),
-                            });
-                        }
-                    }
-                });
-            }
-        });
-    if !open {
-        msgs.push(Msg::SetBridgeDiff {
-            bridge_id: bridge.id.clone(),
-            action: "close".into(),
-        });
-    }
 }
 
 fn chip_label(ui: &mut egui::Ui, text: &str) {
@@ -652,16 +556,14 @@ fn add_step_row(
     ui.add_space(4.0);
 }
 
-/// The Want card in the bottom panel: its preview without the edit/run
-/// controls, so the pinned result stays compact.
+/// A compact preview of the pinned Want with a route into the full editor.
 fn render_goal_card(
     ui: &mut egui::Ui,
-    _model: &RenderSnapshot,
     block: &CanvasBlock,
     column: f32,
     msgs: &mut Vec<Msg>,
-) {
-    let inner = column - CARD_MARGIN * 2.0;
+) -> Rect {
+    let inner = (column - CARD_MARGIN * 2.0).max(1.0);
     egui::Frame::none()
         .fill(Color32::from_gray(34))
         .stroke(Stroke::new(1.0_f32, Color32::from_gray(62)))
@@ -672,51 +574,34 @@ fn render_goal_card(
                     ui.set_min_width(inner);
                     ui.set_max_width(inner);
                     ui.horizontal(|ui| {
+                        if ui.small_button("Edit").clicked() {
+                            msgs.push(Msg::BeginEdit(block.id));
+                            request_jump(ui.ctx(), block.id);
+                        }
                         ui.add(
-                            egui::Label::new(RichText::new(title_of(block)).strong()).truncate(),
+                            egui::Label::new(RichText::new(&block.flow.title).strong()).truncate(),
                         );
                     });
                     if let BlockContent::Table(table) = &block.content {
-                        let total = table.rows.len();
-                        let shown = table
-                            .rows
-                            .iter()
-                            .take(TABLE_PREVIEW_ROWS)
-                            .cloned()
-                            .collect();
-                        let preview = BlockContent::Table(TableData {
-                            columns: table.columns.clone(),
-                            rows: shown,
-                        });
-                        let height = 22.0 * (preview_rows(&preview) as f32 + 1.0) + 4.0;
-                        render_block_content(
+                        let rows = table.rows.len().min(TABLE_PREVIEW_ROWS);
+                        render_table(
                             ui,
                             block,
-                            &preview,
+                            table,
                             false,
-                            Vec2::new(inner, height),
+                            26.0 * (rows + 1) as f32,
+                            rows,
                             msgs,
                         );
-                        if total > TABLE_PREVIEW_ROWS {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Showing {TABLE_PREVIEW_ROWS} of {total} rows"
-                                ))
-                                .small()
-                                .color(MUTED_COLOR),
-                            );
+                        if let Some(summary) = &block.flow.table_summary {
+                            ui.label(RichText::new(summary).small().color(MUTED_COLOR));
                         }
                     }
                 });
             });
-        });
-}
-
-fn preview_rows(content: &BlockContent) -> usize {
-    match content {
-        BlockContent::Table(table) => table.rows.len(),
-        _ => 0,
-    }
+        })
+        .response
+        .rect
 }
 
 /// A small dialog that fills in a chosen form step and inserts it.
@@ -938,50 +823,27 @@ fn open_form_dialog(ctx: &egui::Context, kind: &str, after_step: Option<u64>) {
     });
 }
 
-fn chip(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::none()
-        .fill(Color32::from_gray(52))
-        .rounding(4.0)
-        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().color(Color32::from_gray(200)));
-        });
-}
-
-/// Dependencies as words: `reads: Orders` for each input, `→ Line totals`
-/// for each output.
-fn dependency_chips(ui: &mut egui::Ui, model: &RenderSnapshot, block: &CanvasBlock) {
-    let name = |id: u64| {
-        model
-            .blocks
-            .iter()
-            .find(|candidate| candidate.id == id)
-            .map(title_of)
-            .unwrap_or_else(|| format!("Table #{id}"))
-    };
-    let reads: Vec<u64> = model
-        .arrows
-        .iter()
-        .filter(|arrow| arrow.to == block.id)
-        .map(|arrow| arrow.from)
-        .collect();
-    let feeds: Vec<u64> = model
-        .arrows
-        .iter()
-        .filter(|arrow| arrow.from == block.id)
-        .map(|arrow| arrow.to)
-        .collect();
-    if reads.is_empty() && feeds.is_empty() {
-        return;
+fn dependency_chips(ui: &mut egui::Ui, block: &CanvasBlock) {
+    if let Some(hint) = &block.flow.hint {
+        ui.label(RichText::new(hint).small().color(MUTED_COLOR));
     }
-    ui.horizontal_wrapped(|ui| {
-        for id in reads {
-            chip(ui, &format!("reads: {}", name(id)));
-        }
-        for id in feeds {
-            chip(ui, &format!("→ {}", name(id)));
-        }
-    });
+    if !block.flow.chips.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for chip in &block.flow.chips {
+                if let Some(target) = chip.target {
+                    let link = ui.small_button(&chip.text).on_hover_text(&chip.hint);
+                    if link.clicked() {
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(jump_id(), target));
+                        ui.ctx().request_repaint();
+                    }
+                } else {
+                    ui.label(RichText::new(&chip.text).small())
+                        .on_hover_text(&chip.hint);
+                }
+            }
+        });
+    }
     ui.add_space(4.0);
 }
 
@@ -1035,23 +897,41 @@ fn render_flow_cell(
     msgs: &mut Vec<Msg>,
 ) {
     ui.horizontal(|ui| {
-        ui.add(egui::Label::new(RichText::new(title_of(block)).strong()).truncate());
+        let title = ui.add(egui::Label::new(RichText::new(&block.flow.title).strong()).truncate());
+        if block.flow.title != block.detail {
+            title.on_hover_text(&block.detail);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             round_icon(ui, model, block, msgs);
             if let Some(badge) = &block.badge {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&badge.text)
-                            .small()
-                            .color(tone_color(badge.tone)),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(badge.hint.as_deref().unwrap_or(&badge.text));
+                let text = RichText::new(&badge.text)
+                    .small()
+                    .color(tone_color(badge.tone));
+                let hint = badge.hint.as_deref().unwrap_or(&badge.text);
+                let response = if let Some(action) = &block.diff_action {
+                    ui.add(egui::Button::new(text).small().truncate())
+                        .on_hover_text(format!("{action}\n{hint}"))
+                } else {
+                    ui.add(egui::Label::new(text).truncate())
+                        .on_hover_text(hint)
+                };
+                if response.clicked() {
+                    msgs.push(block.open_comparison());
+                }
             }
         });
     });
-    dependency_chips(ui, model, block);
+    dependency_chips(ui, block);
+    if let Some(summary) = &block.flow.table_summary {
+        ui.label(RichText::new(summary).small().color(MUTED_COLOR));
+    }
+    if let Some(status) = &block.flow.output_status {
+        ui.label(
+            RichText::new(&status.text)
+                .small()
+                .color(tone_color(status.tone)),
+        );
+    }
     let content = if block.edit_mode {
         block.draft.as_ref().unwrap_or(&block.content)
     } else {
@@ -1059,39 +939,24 @@ fn render_flow_cell(
     };
     match (block.kind, content, block.edit_mode) {
         (BlockKind::Text, BlockContent::Text(text), false) => {
-            render_note(ui, block, text);
+            ui.add(egui::Label::new(block.flow.note_preview.as_deref().unwrap_or(text)).wrap());
+            if let Some(label) = &block.flow.toggle_preview
+                && ui.small_button(label).clicked()
+            {
+                msgs.push(Msg::ToggleFlowPreview(block.id));
+            }
         }
         (BlockKind::Text, _, true) => {
             render_block_content(ui, block, content, true, Vec2::new(inner, 80.0), msgs);
         }
         (BlockKind::Table, BlockContent::Table(table), false) => {
-            let expanded = ui
-                .ctx()
-                .data(|data| data.get_temp::<bool>(expand_id("flow-table", block.id)))
-                .unwrap_or(false);
-            let total = table.rows.len();
-            let shown = if expanded || total <= TABLE_PREVIEW_ROWS {
-                table.rows.clone()
-            } else {
-                table.rows[..TABLE_PREVIEW_ROWS].to_vec()
-            };
-            let preview = BlockContent::Table(TableData {
-                columns: table.columns.clone(),
-                rows: shown.clone(),
-            });
-            let height = 22.0 * (shown.len() as f32 + 1.0) + 4.0;
-            render_block_content(ui, block, &preview, false, Vec2::new(inner, height), msgs);
-            if total > TABLE_PREVIEW_ROWS {
-                let label = if expanded {
-                    format!("Show first {TABLE_PREVIEW_ROWS} of {total} rows")
-                } else {
-                    format!("Show all {total} rows")
-                };
-                if ui.small_button(label).clicked() {
-                    ui.ctx().data_mut(|data| {
-                        data.insert_temp(expand_id("flow-table", block.id), !expanded);
-                    });
-                }
+            let rows = block.flow.rows.unwrap_or(table.rows.len());
+            let height = (26.0 * (rows + 1) as f32).min(286.0);
+            render_table(ui, block, table, false, height, rows, msgs);
+            if let Some(label) = &block.flow.toggle_preview
+                && ui.small_button(label).clicked()
+            {
+                msgs.push(Msg::ToggleFlowPreview(block.id));
             }
         }
         (BlockKind::Table, _, true) => {
@@ -1155,6 +1020,7 @@ fn render_flow_cell(
             .clicked()
         {
             msgs.push(Msg::BeginEdit(block.id));
+            request_jump(ui.ctx(), block.id);
         }
     });
     if block.kind == BlockKind::Code
@@ -1175,46 +1041,6 @@ fn render_flow_cell(
                     .wrap(),
                 );
             });
-    }
-}
-
-/// A note, left-aligned, shown in full or collapsed with **more** so a
-/// line is never cut in half.
-fn render_note(ui: &mut egui::Ui, block: &CanvasBlock, text: &str) {
-    let lines: Vec<&str> = text.lines().collect();
-    let id = expand_id("flow-note", block.id);
-    let expanded = ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(id))
-        .unwrap_or(false);
-    let long = lines.len() > NOTE_PREVIEW_LINES;
-    let shown = if long && !expanded {
-        // Cut at the last blank line inside the preview so a paragraph or a
-        // list is never cut in half; fall back to the line limit.
-        let window = &lines[..NOTE_PREVIEW_LINES.min(lines.len())];
-        let cut = window
-            .iter()
-            .rposition(|line| line.trim().is_empty())
-            .filter(|index| *index > 0)
-            .unwrap_or(window.len());
-        window[..cut].join("\n").trim_end().to_owned()
-    } else {
-        text.to_owned()
-    };
-    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-        ui.add(egui::Label::new(RichText::new(shown)).wrap());
-    });
-    if long {
-        let label = if expanded {
-            "less".to_owned()
-        } else {
-            "more".to_owned()
-        };
-        if ui.small_button(label).clicked() {
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(id, !expanded);
-            });
-        }
     }
 }
 
@@ -1464,7 +1290,7 @@ mod tests {
 
     #[test]
     fn bridge_goal_opens_comparison_and_next_button_dispatches_navigation() {
-        use crate::app::{Badge, BridgeDiffView};
+        use crate::app::{Badge, TableComparisonView};
         use crate::lua::Start;
         use crate::test_support::TempWorkspace;
         fn find_text(shape: &egui::Shape, text: &str) -> Option<Pos2> {
@@ -1528,13 +1354,15 @@ mod tests {
         let _ = frame(vec![pointer(false)], 1.2, &snapshot, &mut messages);
         assert!(messages.iter().any(|message| matches!(message, Msg::SetBridgeDiff { bridge_id, action } if bridge_id == &id && action == "open")));
         messages.clear();
-        snapshot.bridges[0].diff_view = Some(BridgeDiffView {
+        snapshot.bridges[0].diff_view = Some(TableComparisonView {
             position: "Difference 1 of 2".into(),
             description: "Row 1 · qty".into(),
             expected: "4".into(),
             actual: "5".into(),
             explanation: String::new(),
             has_multiple: true,
+            can_next: true,
+            ..TableComparisonView::default()
         });
         let _ = frame(vec![], 2.0, &snapshot, &mut messages);
         let output = frame(vec![], 2.01, &snapshot, &mut messages);

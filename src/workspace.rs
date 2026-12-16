@@ -1213,15 +1213,15 @@ mod tests {
             assert_eq!(run.status, RunStatus::Ok, "{title}: {:?}", run.message);
         }
 
-        // The derived result takes the Code block's title, and hashes like
-        // the want table, so both say VERIFIED.
+        // The example also has an independent transform that computes the
+        // expected totals. Its matching hash cannot pass the bridge's goal.
         let line_totals = harness.titled("Line totals");
         let derived = harness.block(harness.outputs(line_totals.id)[0].1);
         assert_eq!(derived.title.as_deref(), Some("Line totals"));
         let want = harness.titled("Expected line totals");
         assert_eq!(derived.head_sha256, want.head_sha256);
-        assert_eq!(derived.badge.unwrap().text, "✓ VERIFIED");
-        assert_eq!(want.badge.unwrap().text, "✓ VERIFIED");
+        assert!(derived.badge.is_none());
+        assert_eq!(want.badge.unwrap().text, "Not run yet");
 
         let revenue = harness.titled("Revenue by category");
         let revenue = harness.block(harness.outputs(revenue.id)[0].1);
@@ -1245,7 +1245,7 @@ mod tests {
             .collect();
         assert_eq!(sizes, [("large".into(), 3), ("small".into(), 3)]);
 
-        // Changing an order breaks the match until Line totals runs again.
+        // Changes to Orders still invalidate the independent transform.
         let orders = harness.titled("Orders");
         let BlockContent::Table(mut data) = orders.content else {
             unreachable!()
@@ -1255,8 +1255,9 @@ mod tests {
         assert_eq!(harness.run_state(line_totals.id).status, RunStatus::Stale);
         harness.run(line_totals.id);
         let want = harness.titled("Expected line totals");
-        // A mismatch now says why: which rows differ, from the Rust diff.
-        assert_eq!(want.badge.unwrap().text, "✗ 1 of 6 rows differ");
+        let derived = harness.block(harness.outputs(line_totals.id)[0].1);
+        assert_ne!(want.head_sha256, derived.head_sha256);
+        assert_eq!(want.badge.unwrap().text, "Not run yet");
     }
 
     #[test]
@@ -1409,6 +1410,116 @@ mod tests {
                 *pos
             );
         }
+    }
+
+    #[test]
+    fn notebook_groups_shared_inputs_and_named_outputs_without_copying_blocks() {
+        let mut harness = Harness::new();
+        let shared = harness.orders();
+        let private = harness.add_table(
+            &["value"],
+            &[&["1"], &["2"], &["3"], &["4"], &["5"], &["6"]],
+        );
+        let a = harness.add_code(
+            "def transform(inputs):\n    v = table(columns=[\"n\"], rows=[[1]])\n    return {\"left\": v, \"right\": v}",
+        );
+        let b = harness
+            .add_code("def transform(inputs):\n    return table(columns=[\"n\"], rows=[[2]])");
+        let loose = harness.add_table(&["other"], &[]);
+        harness.apply(vec![Msg::AddBlock(BlockKind::Text)]);
+        let intro = harness.newest_id();
+        harness.connect(a, shared);
+        harness.connect(a, private);
+        harness.connect(b, shared);
+        harness.run(a);
+        let outputs = harness.outputs(a);
+        let left = outputs
+            .iter()
+            .find(|(binding, _)| binding == "left")
+            .unwrap()
+            .1;
+        let right = outputs
+            .iter()
+            .find(|(binding, _)| binding == "right")
+            .unwrap()
+            .1;
+        harness.connect(b, left);
+
+        let before = harness.snapshot();
+        harness.apply(vec![Msg::SetFlowMode(true)]);
+        let flow = harness.snapshot();
+        let sections: Vec<_> = flow
+            .flow_sections
+            .iter()
+            .map(|section| (section.title.as_deref(), section.blocks.as_slice()))
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                (None, &[intro][..]),
+                (Some("Data"), &[shared]),
+                (None, &[private, a, left, right]),
+                (None, &[b]),
+                (Some("Other blocks"), &[loose]),
+            ]
+        );
+        assert_eq!(flow.arrows, before.arrows);
+        for block in &flow.blocks {
+            assert_eq!(
+                block.pos,
+                before
+                    .blocks
+                    .iter()
+                    .find(|old| old.id == block.id)
+                    .unwrap()
+                    .pos
+            );
+        }
+        let downstream = harness.block(b);
+        let jump_targets: Vec<_> = downstream
+            .flow
+            .chips
+            .iter()
+            .map(|chip| chip.target)
+            .collect();
+        assert_eq!(jump_targets, [Some(shared), Some(left)]);
+        assert_eq!(
+            harness.block(left).flow.table_summary.as_deref(),
+            Some("left · 1 row · 1 column · Current result")
+        );
+        assert_eq!(harness.block(private).flow.rows, Some(5));
+        harness.apply(vec![
+            Msg::ToggleFlowPreview(private),
+            Msg::SetFlowMode(false),
+            Msg::SetFlowMode(true),
+        ]);
+        assert_eq!(harness.block(private).flow.rows, Some(6));
+
+        harness.commit(
+            a,
+            BlockContent::Code(
+                "def transform(inputs):\n    return table(columns=[\"n\"], rows=[[1]])".into(),
+            ),
+        );
+        assert!(
+            harness
+                .block(right)
+                .flow
+                .output_status
+                .unwrap()
+                .text
+                .contains("Out of date")
+        );
+        harness.run(a);
+        assert!(
+            harness
+                .block(right)
+                .flow
+                .output_status
+                .unwrap()
+                .text
+                .contains("Output not returned")
+        );
     }
 
     /// End-to-end have/want loop driven by the role picker: a plain input
@@ -1617,7 +1728,7 @@ mod tests {
         let code = harness.add_code(&line_totals(orders));
         harness.connect(code, orders);
         harness.run(code);
-        let _derived = harness.outputs(code)[0].1;
+        let derived = harness.outputs(code)[0].1;
 
         // A want with the right values but an extra column the result lacks.
         let want = harness.add_table(
@@ -1633,6 +1744,67 @@ mod tests {
         let hint = badge.hint.unwrap();
         assert!(hint.contains("Compared with derived Table #"), "{hint}");
         assert!(hint.contains("missing column note"), "{hint}");
+        let compare = |action: &str| Msg::SetWantDiff {
+            id: want,
+            action: action.into(),
+        };
+        harness.apply(vec![compare("open")]);
+        let snapshot = harness.snapshot();
+        let diff = snapshot.want_diff_view.as_ref().unwrap();
+        assert_eq!(diff.expected_id, Some(want));
+        assert_eq!(diff.actual_id, Some(derived));
+        assert_eq!(diff.expected_marks.columns[0].column, 2);
+        assert_eq!(
+            diff.actual_marks.caption.as_deref(),
+            Some("Missing columns: note")
+        );
+
+        // Both panes paint the same data row at the same height. The current
+        // difference describes a missing column, so these cells come from
+        // the full tables themselves.
+        for width in [420.0, 1280.0] {
+            let ctx = egui::Context::default();
+            let render = |time| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 740.0),
+                        )),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ctx| crate::flow::comparison::show_want(ctx, &snapshot, &mut Vec::new()),
+                )
+            };
+            let _ = render(1.0);
+            let painted: Vec<_> = render(1.1)
+                .shapes
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    egui::Shape::Text(text)
+                        if matches!(text.galley.job.text.as_str(), "x" | "A-100")
+                            && item.clip_rect.contains(text.pos) =>
+                    {
+                        Some((text.galley.job.text.clone(), text.pos))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let expected = painted
+                .iter()
+                .find(|(text, _)| text == "x")
+                .map(|(_, pos)| pos);
+            let actual = painted
+                .iter()
+                .rfind(|(text, _)| text == "A-100")
+                .map(|(_, pos)| pos);
+            let (Some(expected), Some(actual)) = (expected, actual) else {
+                panic!("{width}: {painted:?}");
+            };
+            assert!((expected.y - actual.y).abs() < 1.0, "{painted:?}");
+            assert!(expected.x < actual.x, "{painted:?}");
+        }
 
         // A want that differs in a cell explains the row difference.
         harness.commit(
@@ -1643,6 +1815,16 @@ mod tests {
         assert_eq!(badge.text, "✗ 1 of 2 rows differ");
         let hint = badge.hint.unwrap();
         assert!(hint.contains("Compared with derived Table #"), "{hint}");
+        let marks = harness.block(derived).diff_marks.unwrap();
+        assert_eq!(marks.cells[0].column, 1);
+        assert!(marks.cells[0].badge.text.contains("Expected: 51.0"));
+        assert!(marks.cells[0].badge.text.contains("Actual: 50.0"));
+        harness.commit(
+            code,
+            BlockContent::Code("def transform(inputs):\n    return None".into()),
+        );
+        assert!(harness.snapshot().want_diff_view.is_none());
+        assert!(harness.block(derived).diff_marks.is_none());
     }
 
     /// Simple mode is the default: Canvas headers are the block's title (or
@@ -2307,6 +2489,14 @@ mod tests {
             ("text", "integer")
         );
         assert!(type_diff.explanation.contains("different types"));
+        assert!(type_diff.explanation.contains("str(value)"));
+        harness.apply(vec![comparison("next"), comparison("next")]);
+        let extra = harness.snapshot().bridges[0].diff_view.clone().unwrap();
+        assert_eq!(extra.description, "Extra row: 2");
+        assert_eq!(extra.row, Some(1));
+        assert!(!extra.can_next);
+        assert!(extra.actual.contains("qty: 8"));
+        harness.apply(vec![comparison("previous"), comparison("previous")]);
         harness.apply(vec![comparison("previous")]);
         assert_eq!(
             harness.snapshot().bridges[0]

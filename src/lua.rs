@@ -405,6 +405,10 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("y", pos.y)?;
         }
         Msg::AlignBlocks => table.set("type", "align_blocks")?,
+        Msg::ToggleFlowPreview(id) => {
+            table.set("type", "toggle_flow_preview")?;
+            table.set("id", *id)?;
+        }
         Msg::SetFlowMode(enabled) => {
             table.set("type", "set_flow_mode")?;
             table.set("enabled", *enabled)?;
@@ -500,6 +504,11 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("type", "set_bridge_auto_run")?;
             table.set("bridge_id", bridge_id.as_str())?;
             table.set("enabled", *enabled)?;
+        }
+        Msg::SetWantDiff { id, action } => {
+            table.set("type", "set_want_diff")?;
+            table.set("id", *id)?;
+            table.set("action", action.as_str())?;
         }
         Msg::SetBridgeDiff { bridge_id, action } => {
             table.set("type", "set_bridge_diff")?;
@@ -707,7 +716,7 @@ fn content_value(lua: &Lua, content: &BlockContent) -> LuaResult<Table> {
 /// Lua source is stored separately and embedded into the binary at compile time.
 const LUA_APP_SCRIPT: &str = include_str!("../lua/app.lua");
 /// Modules `app.lua` loads with `require`.
-const LUA_MODULES: [(&str, &str); 7] = [
+const LUA_MODULES: [(&str, &str); 9] = [
     ("example", include_str!("../lua/example.lua")),
     ("demo", include_str!("../lua/demo.lua")),
     ("snippets", include_str!("../lua/snippets.lua")),
@@ -715,6 +724,8 @@ const LUA_MODULES: [(&str, &str); 7] = [
     ("dataflow", include_str!("../lua/dataflow.lua")),
     ("examples", include_str!("../lua/examples.lua")),
     ("bridge", include_str!("../lua/bridge.lua")),
+    ("notebook", include_str!("../lua/notebook.lua")),
+    ("comparison", include_str!("../lua/comparison.lua")),
 ];
 
 /// Lua's handle on the object store.
@@ -1407,7 +1418,7 @@ mod tests {
         let badge = want.badge.unwrap();
         assert_eq!(
             (badge.text.as_str(), badge.tone),
-            ("no match yet", Tone::Warn)
+            ("Not run yet", Tone::Warn)
         );
     }
 

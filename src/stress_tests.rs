@@ -79,6 +79,19 @@ fn stress_large_table_commit_edit_snapshot_and_render() {
         output.shapes.len() < 3_000,
         "table rendering should be limited to visible rows"
     );
+    workspace
+        .apply(&[Msg::SetFlowMode(true), Msg::ToggleFlowPreview(1)])
+        .unwrap();
+    let notebook = workspace.snapshot().unwrap();
+    assert_eq!(notebook.blocks[0].flow.rows, Some(10_000));
+    let _ = frame(&notebook, 1.11);
+    let (output, flow_render) =
+        measure("10k expanded Flow table render", || frame(&notebook, 1.12));
+    assert!(
+        output.shapes.len() < 3_000,
+        "Flow should render only visible table rows"
+    );
+    workspace.apply(&[Msg::SetFlowMode(false)]).unwrap();
     let (_, begin_edit) = measure("10k begin edit", || {
         workspace.apply(&[Msg::BeginEdit(1)]).unwrap()
     });
@@ -119,6 +132,7 @@ fn stress_large_table_commit_edit_snapshot_and_render() {
             ("commit", commit),
             ("snapshot", snapshot_time),
             ("idle render", render),
+            ("expanded Flow render", flow_render),
             ("begin edit", begin_edit),
             (
                 "begin edit + snapshot + render",
