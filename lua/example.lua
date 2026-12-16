@@ -14,6 +14,15 @@
 -- of 0.25 so totals print exactly.
 
 return {
+    -- A bridge on the example canvas: the Orders (have) table at the top and
+    -- Expected line totals (want, paired explicitly) at the bottom, with one
+    -- empty Code step between them. The frame holds the two tables as its
+    -- members; the step is a bridge step, an ordinary Code block.
+    bridge = {
+        title = "Order line totals",
+        members = { "orders", "expected" },
+        want = "expected",
+    },
     blocks = {
         {
             key = "welcome", kind = "text", title = "Start here",

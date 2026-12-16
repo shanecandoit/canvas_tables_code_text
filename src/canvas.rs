@@ -238,8 +238,10 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                             let show_role = !b.role_choices.is_empty() && model.technical;
                             let buttons_width = if show_role { 128.0 } else { 64.0 };
                             let header_width = (content_size.x - buttons_width).max(0.0);
-                            let (header_rect, response) = ui
-                                .allocate_exact_size(Vec2::new(header_width, 18.0), Sense::click_and_drag());
+                            let (header_rect, response) = ui.allocate_exact_size(
+                                Vec2::new(header_width, 18.0),
+                                Sense::click_and_drag(),
+                            );
                             if show_controls {
                                 // Six-dot grip.
                                 let dot = Color32::from_gray(150);
@@ -309,10 +311,7 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                 let toggle = ui.ctx().input(|input| {
                                     input.modifiers.shift || input.modifiers.command
                                 });
-                                msgs.push(Msg::SelectBlock {
-                                    id: b.id,
-                                    toggle,
-                                });
+                                msgs.push(Msg::SelectBlock { id: b.id, toggle });
                             }
                             if response.dragged() {
                                 interacted = true;
@@ -860,10 +859,7 @@ fn draw_example_frames(
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         let title = ui
-                            .add(
-                                egui::Label::new(&example.label)
-                                    .sense(Sense::click_and_drag()),
-                            )
+                            .add(egui::Label::new(&example.label).sense(Sense::click_and_drag()))
                             .on_hover_text(&hint)
                             .on_hover_text("Drag to move the frame with its members");
                         if title.dragged() {

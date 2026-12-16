@@ -458,10 +458,7 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
                 table.set("after_step", *after_step)?;
             }
         }
-        Msg::RemoveBridgeStep {
-            bridge_id,
-            step_id,
-        } => {
+        Msg::RemoveBridgeStep { bridge_id, step_id } => {
             table.set("type", "remove_bridge_step")?;
             table.set("bridge_id", bridge_id.as_str())?;
             table.set("step_id", *step_id)?;
@@ -499,10 +496,7 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             let value = lua.to_value(fields)?;
             table.set("fields", value)?;
         }
-        Msg::SetBridgeAutoRun {
-            bridge_id,
-            enabled,
-        } => {
+        Msg::SetBridgeAutoRun { bridge_id, enabled } => {
             table.set("type", "set_bridge_auto_run")?;
             table.set("bridge_id", bridge_id.as_str())?;
             table.set("enabled", *enabled)?;
@@ -1317,7 +1311,8 @@ mod tests {
     fn the_example_names_inputs_after_table_titles_and_queues_its_runs() {
         let engine = engine_with(Start::Example);
         let snapshot = engine.snapshot().unwrap();
-        assert_eq!(snapshot.blocks.len(), 10);
+        // Ten example blocks plus the bridge's one empty step.
+        assert_eq!(snapshot.blocks.len(), 11);
 
         let revenue = engine.titled("Revenue by category");
         assert_eq!(revenue.label, "Revenue by category");

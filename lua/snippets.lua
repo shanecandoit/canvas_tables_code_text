@@ -330,6 +330,17 @@ local STARTERS = {
 -- (a column name, a condition, a list of columns). Return nil and a reason
 -- when the operation cannot be written yet.
 
+-- The first connected input, described like the starters do (numbers,
+-- texts, columns, rows), or nil when nothing is connected.
+local function first_input(context)
+    for _, input in ipairs(context.inputs or {}) do
+        if #input.columns > 0 then
+            return describe(input, false)
+        end
+    end
+    return nil
+end
+
 local function column_of(input, wanted)
     for index, name in ipairs(input.columns) do
         if name == wanted then
@@ -340,7 +351,7 @@ local function column_of(input, wanted)
 end
 
 local function form_filter(context, fields)
-    local input = context.inputs[1]
+    local input = first_input(context)
     if not input then return nil, "Connect a table first." end
     local column = fields.column
     if not column or column == "" then
@@ -371,7 +382,7 @@ local function form_filter(context, fields)
 end
 
 local function form_add_column(context, fields)
-    local input = context.inputs[1]
+    local input = first_input(context)
     if not input then return nil, "Connect a table first." end
     local column = fields.column
     if not column or column == "" then
@@ -379,7 +390,21 @@ local function form_add_column(context, fields)
     end
     local expression = fields.expression
     if not expression or expression == "" then
-        local a, b = input.numbers[1], input.numbers[2]
+        -- Skip id-like number columns (order_id, zip, code) when picking the
+        -- two to combine, so a default total multiplies qty by a price.
+        local numbers = {}
+        for _, name in ipairs(input.numbers) do
+            local lower = name:lower()
+            local id_like = lower == "id" or lower:match("id$") or lower:match("code$")
+                or lower:match("number$") or lower:match("no$")
+            if not id_like then
+                table.insert(numbers, name)
+            end
+        end
+        if #numbers < 2 then
+            numbers = input.numbers
+        end
+        local a, b = numbers[1], numbers[2]
         if a and b then
             expression = string.format("row[%s] * row[%s]", quote(a), quote(b))
         elseif a then
@@ -400,7 +425,7 @@ local function form_add_column(context, fields)
 end
 
 local function form_choose_columns(context, fields)
-    local input = context.inputs[1]
+    local input = first_input(context)
     if not input then return nil, "Connect a table first." end
     local columns = fields.columns
     if not columns or #columns == 0 then
@@ -427,7 +452,7 @@ local function form_choose_columns(context, fields)
 end
 
 local function form_group_sum(context, fields)
-    local input = context.inputs[1]
+    local input = first_input(context)
     if not input then return nil, "Connect a table first." end
     local key = fields.key
     if not key or key == "" then
@@ -503,7 +528,7 @@ local function form_join(context, fields)
 end
 
 local function form_sort(context, fields)
-    local input = context.inputs[1]
+    local input = first_input(context)
     if not input then return nil, "Connect a table first." end
     local column = fields.column
     if not column or column == "" then

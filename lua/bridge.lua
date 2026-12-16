@@ -162,7 +162,7 @@ return function(document, blocks, examples, flow, snippets)
             return { percent = 100, columns = #want.content.value.columns, want_columns = #want.content.value.columns }
         end
         local want_cols = want.content.value.columns or {}
-        local column_count = math.max(#want_cols, #diff.actual_columns or {})
+        local column_count = #want_cols + #diff.extra_columns
         local missing = {}
         for _, name in ipairs(diff.missing_columns) do missing[name] = true end
         local typed = {}
@@ -281,22 +281,42 @@ return function(document, blocks, examples, flow, snippets)
     end
 
     -- Suggestions from the diff, in plain words, each with the snippet that
-    -- writes the step: a Want column is missing → add column; extra rows →
-    -- keep only matching rows; fewer rows and a column of totals → group
-    -- and sum; extra columns → choose columns; same rows in another order →
-    -- sort. Hints only: nothing is inserted without a click.
-    local function suggestions_for(bridge, result, want)
+    -- writes the step. A first step that has not been written yet (its
+    -- result has no columns) starts from the Have columns; then a Want
+    -- column is missing → add column; extra columns → choose columns; extra
+    -- rows → keep only matching rows; fewer rows and a column of totals →
+    -- group and sum; same rows in another order → sort. Hints only: nothing
+    -- is inserted without a click.
+    local function suggestions_for(bridge, steps, result, want)
         local list = {}
         if not want or not result or not result.head_sha256 or result.head_sha256 == want.head_sha256 then
             return list
         end
         local diff = host.diff_tables(want.content.value, result.content.value)
-        local function add(id, text, hint, kind, fields)
-            table.insert(list, { id = id, text = text, hint = hint, kind = kind, fields = fields or {} })
+        local function add(id, text, hint, kind, fields, target_step)
+            table.insert(list, {
+                id = id, text = text, hint = hint, kind = kind, fields = fields or {},
+                target_step = target_step,
+            })
+        end
+        local last = steps[#steps]
+        local actual_columns = result.content.value.columns or {}
+        if #actual_columns == 0 and #steps == 1 and last then
+            local haves = member_tables(bridge, "have")
+            local source = haves[1]
+            if source then
+                local columns = source.content.value.columns or {}
+                if #columns > 0 then
+                    add("copy_columns", "Start from the " .. (source.title or "Have") .. " columns",
+                        "Fill this first step with every column of the Have table; you can drop columns later.",
+                        "choose_columns", { columns = columns }, last.id)
+                end
+            end
         end
         for _, column in ipairs(diff.missing_columns) do
             add("add_column_" .. column, "Add column `" .. column .. "`",
-                "A column the want has is missing from the result.", "add_column", { column = column })
+                "A column the want has is missing from the result.", "add_column",
+                { column = column, name = column })
         end
         if #diff.extra_columns > 0 then
             add("choose_columns", "Choose columns",
@@ -346,7 +366,7 @@ return function(document, blocks, examples, flow, snippets)
             table.insert(bridge.step_ids, step.id)
             bridge.step_chips[tostring(step.id)] = step_chip(step, want)
         end
-        bridge.suggestions = suggestions_for(bridge, result, want)
+        bridge.suggestions = suggestions_for(bridge, steps, result, want)
         bridge.have_ids = {}
         for _, block in ipairs(member_tables(bridge, "have")) do
             table.insert(bridge.have_ids, block.id)
@@ -467,7 +487,13 @@ return function(document, blocks, examples, flow, snippets)
         end
         local after = after_step and find_block(after_step) or nil
         local x, y = step_position(bridge, after)
-        local step = new_block("code", "transform", x, y, nil, { title = "Step" })
+        -- An empty step commits the smallest valid transform, so it has a
+        -- head hash; the person rewrites it (or a form does) before running.
+        local blank = {
+            kind = "code",
+            value = "def transform(inputs):\n    return table(columns=[], rows=[])",
+        }
+        local step = new_block("code", "transform", x, y, blank, { title = "Step" })
         local steps = steps_of(bridge)
         local index = #steps + 1
         if after then
@@ -614,17 +640,27 @@ return function(document, blocks, examples, flow, snippets)
             document.notice = "That suggestion no longer applies."
             return nil
         end
-        local step = add_step(bridge_id, nil)
-        if not step then return nil end
+        -- A suggestion aimed at an existing step (the empty first step)
+        -- fills that step in instead of adding another one.
+        local existing = chosen.target_step and find_block(chosen.target_step) or nil
+        local step
+        if existing and existing.kind == "code" and is_step(bridge, existing.id) then
+            step = existing
+        else
+            step = add_step(bridge_id, nil)
+            if not step then return nil end
+        end
         local source, problem = form_source(chosen.kind, step, chosen.fields)
         if not source then
-            remove_step(bridge_id, step.id)
+            if step ~= existing then
+                remove_step(bridge_id, step.id)
+            end
             document.notice = problem
             return nil
         end
         local title = snippets.form_title(chosen.kind, chosen.fields)
         set_step_source(step, source, title)
-        document.notice = string.format("%s added from the suggestion. Commit and run it.", title)
+        document.notice = string.format("%s from the suggestion. Commit and run it.", title)
         wire(bridge)
         return step
     end
@@ -638,8 +674,7 @@ return function(document, blocks, examples, flow, snippets)
             if block_id == step_id then from_index = index break end
         end
         if not from_index then return nil end
-        table.insert(bridge.steps, from_index) -- hold the item while moving
-        local item = table.remove(bridge.steps, from_index + 1)
+        local item = table.remove(bridge.steps, from_index)
         to_index = math.max(1, math.min(#bridge.steps + 1, math.floor(to_index or #bridge.steps)))
         table.insert(bridge.steps, to_index, item)
         renumber(steps_of(bridge))

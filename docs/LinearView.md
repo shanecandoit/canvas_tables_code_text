@@ -26,8 +26,10 @@ Planned details (inline outputs under cells, "reads:" chips instead of lines,
 simple mode) are specced in [spec.md §6](../spec.md) and tracked in
 [tasks.md](../tasks.md) under FlowNotebook.
 
-> Current state: the Flow card layout has known visual issues (clipped column,
-> gutter lines, note placement) tracked as the first items in tasks.md.
+> Current state: the Flow card layout is fixed (centred column, chips and
+> hover-only lines). A bridge ([[HaveWantContract]]) renders as a Flow page
+> with Have pinned at the top, steps in the middle, and Want + the goal bar
+> pinned at the bottom.
 
 ## Related
 

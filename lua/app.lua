@@ -520,6 +520,28 @@ local function build_example()
             run_code(block.id)
         end
     end
+    -- A bridge in the sample: wrap its Have and Want tables in an Example
+    -- frame and add the bridge with one empty step, paired with the want.
+    local spec = require("example").bridge
+    if spec and bridge then
+        local members = {}
+        for _, key in ipairs(spec.members or {}) do
+            local block = by_key[key]
+            if block then table.insert(members, block.id) end
+        end
+        local example = examples.create_from_members(spec.title, members)
+        if example then
+            local created = bridge.create(example.id)
+            if created then
+                created.title = spec.title or created.title
+                if spec.want and by_key[spec.want] then
+                    created.want = by_key[spec.want].id
+                end
+                document.flow_mode = false
+                document.notice = nil
+            end
+        end
+    end
 end
 
 -- Reducer --------------------------------------------------------------

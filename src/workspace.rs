@@ -423,6 +423,82 @@ impl Workspace {
     }
 }
 
+/// Headless check for CI or a Git hook: open `root`, run every Code block,
+/// then check every bridge's goal bar (or, without bridges, each want
+/// table's match) and each Code block's run status. Returns whether every
+/// check passed, plus one summary line per check. Runs use the same worker
+/// and committed objects as the app, so a pass means the same thing here.
+pub fn verify_folder(root: impl AsRef<Path>) -> Result<(bool, Vec<String>), String> {
+    let root = root.as_ref();
+    let manifest_path = root.join(".canvas.yaml");
+    if !manifest_path.exists() {
+        return Err(format!("no .canvas.yaml in {}", root.display()));
+    }
+    let mut workspace = Workspace::open(root, Start::Blank)?;
+    let snapshot = workspace.snapshot()?;
+    let code_ids: Vec<u64> = snapshot
+        .blocks
+        .iter()
+        .filter(|block| block.kind == crate::cas::BlockKind::Code)
+        .map(|block| block.id)
+        .collect();
+    if !code_ids.is_empty() {
+        let messages: Vec<Msg> = code_ids.iter().map(|id| Msg::RunCode(*id)).collect();
+        workspace.apply(&messages)?;
+        workspace.wait_for_runs(Duration::from_secs(60))?;
+    }
+    let snapshot = workspace.snapshot()?;
+    let mut lines = Vec::new();
+    let mut passed = true;
+    if !snapshot.bridges.is_empty() {
+        for bridge in &snapshot.bridges {
+            let Some(goal) = &bridge.goal else {
+                passed = false;
+                lines.push(format!("✗ {}: no goal yet", bridge.title));
+                continue;
+            };
+            let ok = goal.tone == crate::app::Tone::Ok;
+            if !ok {
+                passed = false;
+            }
+            lines.push(format!(
+                "{} {}: {}",
+                if ok { "✓" } else { "✗" },
+                bridge.title,
+                goal.text
+            ));
+        }
+    } else {
+        let wants: Vec<_> = snapshot
+            .blocks
+            .iter()
+            .filter(|block| block.role == crate::manifest::BlockRole::Want)
+            .collect();
+        if wants.is_empty() {
+            lines.push("No bridges or want tables to verify.".to_owned());
+        }
+        for want in wants {
+            let badge = want.badge.clone().unwrap_or_default();
+            let ok = badge.tone == crate::app::Tone::Ok;
+            if !ok {
+                passed = false;
+            }
+            let name = want
+                .title
+                .clone()
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| format!("Table #{}", want.id));
+            lines.push(format!(
+                "{} {}: {}",
+                if ok { "✓" } else { "✗" },
+                name,
+                badge.text
+            ));
+        }
+    }
+    Ok((passed, lines))
+}
+
 fn failed_run(code_id: u64, error: &str) -> RunResult {
     RunResult {
         code_id,
@@ -882,12 +958,13 @@ mod tests {
         let harness = Harness::open(Start::Example);
         harness.workspace.flush();
         let snapshot = harness.snapshot();
-        assert_eq!(snapshot.blocks.len(), 10);
+        // Ten example blocks plus the bridge's one empty step.
+        assert_eq!(snapshot.blocks.len(), 11);
         for block in &snapshot.blocks {
             let object = harness.object(block.head_sha256.as_deref().unwrap());
             assert_eq!(object.parent_sha256, None);
         }
-        assert_eq!(harness.folder().object_count(), 10);
+        assert_eq!(harness.folder().object_count(), 11);
     }
 
     #[test]
@@ -1664,5 +1741,508 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// End-to-end Have → Want bridge: an Example's Have and Want are paired
+    /// explicitly, the bridge starts with one empty step and a goal bar
+    /// saying "Not run yet"; suggested steps from the diff are applied one
+    /// click at a time (each writes plain Starlark from the snippet library),
+    /// the goal turns to ✓, Flow order pins Have at the top and Want at the
+    /// bottom, and the bridge (steps, pairing, auto-run) survives reopening.
+    #[test]
+    fn a_bridge_reaches_match_through_suggested_steps_and_reopens() {
+        let mut harness = Harness::new();
+        let orders = harness.orders();
+        let want = harness.add_table(&["sku", "total"], &[&["A-100", "50.0"], &["B-205", "60.0"]]);
+        harness.apply(vec![Msg::SetRole {
+            id: want,
+            role: "want".into(),
+        }]);
+        harness.apply(vec![Msg::MakeExample {
+            member_ids: vec![orders, want],
+            ask_roles: false,
+        }]);
+        let example = harness.snapshot().examples[0].clone();
+        assert_eq!(example.members.len(), 2);
+
+        harness.apply(vec![Msg::NewBridge {
+            example_id: Some(example.id.clone()),
+        }]);
+        let snapshot = harness.snapshot();
+        assert!(snapshot.flow_mode, "a bridge opens in Flow");
+        assert_eq!(snapshot.bridges.len(), 1);
+        let bridge = snapshot.bridges[0].clone();
+        assert_eq!(bridge.have_ids, vec![orders]);
+        assert_eq!(bridge.want_id, Some(want));
+        assert_eq!(bridge.step_ids.len(), 1);
+        assert!(bridge.paired_label.starts_with("Compared with: "));
+        assert_eq!(
+            bridge.goal.as_ref().unwrap().text,
+            "Not run yet · compared with Table #2"
+        );
+        assert!(bridge.auto_run);
+        let step1 = bridge.step_ids[0];
+
+        // Step 1 reads the Have table; pairing is explicit, never inferred.
+        let have_binding = snapshot
+            .arrows
+            .iter()
+            .find(|arrow| arrow.from == orders && arrow.to == step1)
+            .map(|arrow| arrow.binding.clone())
+            .expect("step 1 reads the Have table");
+
+        // Pin order: Have first, Want last, the step between.
+        let order = &snapshot.flow_order;
+        assert_eq!(order.first(), Some(&orders));
+        assert_eq!(order.last(), Some(&want));
+        assert!(order.iter().position(|id| *id == step1).is_some());
+
+        // Step 1 copies every column: the result is missing `total` and has
+        // two extra columns, so the goal bar says how far off it is.
+        let source1 = format!(
+            "def transform(inputs):\n    rows = []\n    for row in inputs.{have_binding}.rows:\n        rows.append([row[\"sku\"], row[\"qty\"], row[\"price\"]])\n    return table(columns=[\"sku\", \"qty\", \"price\"], rows=rows)"
+        );
+        harness.apply(vec![
+            Msg::BeginEdit(step1),
+            Msg::SetDraft {
+                id: step1,
+                content: BlockContent::Code(source1),
+            },
+            Msg::CommitEdit(step1),
+        ]);
+        harness.run(step1);
+        let snapshot = harness.snapshot();
+        let bridge = snapshot.bridges[0].clone();
+        let goal = bridge.goal.as_ref().unwrap().text.clone();
+        assert!(goal.starts_with("✗ "), "{goal}");
+        assert!(goal.contains("columns match"), "{goal}");
+        let suggestion_ids: Vec<_> = bridge
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.id.clone())
+            .collect();
+        assert!(
+            suggestion_ids.contains(&"add_column_total".to_owned()),
+            "{suggestion_ids:?}"
+        );
+        assert!(
+            suggestion_ids.contains(&"choose_columns".to_owned()),
+            "{suggestion_ids:?}"
+        );
+        let step1_chip = bridge.step_chips.get(&step1.to_string()).cloned();
+        assert!(
+            step1_chip
+                .as_deref()
+                .is_some_and(|chip| chip.contains("want columns match")),
+            "{step1_chip:?}"
+        );
+
+        // Click "Add column total": a step is inserted after step 1, writes
+        // plain Starlark from the snippet library, and starts editing.
+        harness.apply(vec![Msg::BridgeSuggestion {
+            bridge_id: bridge.id.clone(),
+            suggestion_id: "add_column_total".into(),
+        }]);
+        let snapshot = harness.snapshot();
+        let bridge = snapshot.bridges[0].clone();
+        assert_eq!(bridge.step_ids.len(), 2);
+        let step2 = bridge.step_ids[1];
+        let step2_block = snapshot.blocks.iter().find(|b| b.id == step2).unwrap();
+        assert_eq!(step2_block.title.as_deref(), Some("Add column total"));
+        assert!(
+            step2_block.edit_mode,
+            "Show code opens the suggested step for editing"
+        );
+        let BlockContent::Code(draft) = step2_block.draft.clone().unwrap() else {
+            panic!("a suggested step drafts code");
+        };
+        assert!(draft.contains("row[\"qty\"] * row[\"price\"]"), "{draft}");
+        assert!(
+            draft.contains("columns=source.columns + [\"total\"]"),
+            "{draft}"
+        );
+        // The chain now feeds step 2 from step 1's result.
+        let step1_result = snapshot
+            .arrows
+            .iter()
+            .find(|arrow| arrow.from == step1 && arrow.binding == "result")
+            .map(|arrow| arrow.to)
+            .expect("step 1 has a result");
+        assert!(
+            snapshot
+                .arrows
+                .iter()
+                .any(|arrow| { arrow.from == step1_result && arrow.to == step2 })
+        );
+
+        // Commit and run step 2: `total` now matches, `qty` and `price` are
+        // extra columns, so the next suggestion is "Choose columns".
+        harness.apply(vec![Msg::CommitEdit(step2), Msg::RunCode(step2)]);
+        harness.workspace.wait_for_runs(WAIT).unwrap();
+        let snapshot = harness.snapshot();
+        let bridge = snapshot.bridges[0].clone();
+        let goal = bridge.goal.as_ref().unwrap().text.clone();
+        assert!(goal.starts_with("✗ "), "{goal}");
+        assert!(goal.contains("2 of 4 columns match"), "{goal}");
+        let suggestion_ids: Vec<_> = bridge
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.id.clone())
+            .collect();
+        assert!(
+            suggestion_ids.contains(&"choose_columns".to_owned()),
+            "{suggestion_ids:?}"
+        );
+
+        harness.apply(vec![Msg::BridgeSuggestion {
+            bridge_id: bridge.id.clone(),
+            suggestion_id: "choose_columns".into(),
+        }]);
+        let snapshot = harness.snapshot();
+        let bridge = snapshot.bridges[0].clone();
+        assert_eq!(bridge.step_ids.len(), 3);
+        let step3 = bridge.step_ids[2];
+        harness.apply(vec![Msg::CommitEdit(step3), Msg::RunCode(step3)]);
+        harness.workspace.wait_for_runs(WAIT).unwrap();
+        let snapshot = harness.snapshot();
+        let bridge = snapshot.bridges[0].clone();
+        assert_eq!(
+            bridge.goal.as_ref().unwrap().text,
+            "✓ Matches Table #2",
+            "goal bar turns green"
+        );
+        assert!(bridge.suggestions.is_empty());
+        assert_eq!(
+            bridge
+                .step_chips
+                .get(&step3.to_string())
+                .map(String::as_str),
+            Some("✓ matches the want")
+        );
+        // Pin order stays: Have at the top, Want at the bottom.
+        let order = &snapshot.flow_order;
+        assert_eq!(order.first(), Some(&orders));
+        assert_eq!(order.last(), Some(&want));
+        // The goal compares the last step's result, so earlier steps are in
+        // order too.
+        let positions: Vec<usize> = [step1, step2, step3]
+            .iter()
+            .map(|id| order.iter().position(|x| x == id).unwrap())
+            .collect();
+        assert!(positions[0] < positions[1] && positions[1] < positions[2]);
+
+        // The manifest stores the bridge by UUID and it survives reopening.
+        let folder = harness.release_folder();
+        drop(harness);
+        let manifest = CanvasManifest::load(folder.path().join(".canvas.yaml")).unwrap();
+        assert_eq!(manifest.bridges.len(), 1);
+        assert_eq!(manifest.bridges[0].id, bridge.id);
+        assert_eq!(manifest.bridges[0].steps.len(), 3);
+        let restored = Workspace::open(folder.path(), Start::Blank).unwrap();
+        let snapshot = restored.snapshot().unwrap();
+        assert_eq!(snapshot.bridges.len(), 1);
+        let restored_bridge = &snapshot.bridges[0];
+        assert_eq!(restored_bridge.id, bridge.id);
+        assert_eq!(restored_bridge.step_ids, vec![step1, step2, step3]);
+        assert_eq!(restored_bridge.have_ids, vec![orders]);
+        assert_eq!(restored_bridge.want_id, Some(want));
+        assert_eq!(
+            restored_bridge.goal.as_ref().unwrap().text,
+            "✓ Matches Table #2"
+        );
+    }
+
+    /// Bridge step controls keep the explicit pairing when steps are added,
+    /// reordered or removed; "New bridge" without an example makes a new
+    /// Example with one empty step; "Make example from selection" asks for
+    /// the role of each table still on the default role, and moving an
+    /// Example frame moves its members with it.
+    #[test]
+    fn bridge_step_controls_pairing_and_example_roles_and_moves() {
+        let mut harness = Harness::new();
+
+        // New bridge with no example: a new Example with Have, Want and a note,
+        // plus one empty step in Flow.
+        harness.apply(vec![Msg::NewBridge { example_id: None }]);
+        let snapshot = harness.snapshot();
+        assert!(snapshot.flow_mode);
+        let bridge = snapshot.bridges[0].clone();
+        assert_eq!(bridge.have_ids.len(), 1);
+        assert!(bridge.want_id.is_some());
+        assert_eq!(bridge.step_ids.len(), 1);
+        assert!(bridge.auto_run);
+        let want = bridge.want_id.unwrap();
+        let step1 = bridge.step_ids[0];
+
+        // Reorder and remove keep the pairing.
+        let step2 = {
+            harness.apply(vec![Msg::AddBridgeStep {
+                bridge_id: bridge.id.clone(),
+                after_step: Some(step1),
+            }]);
+            let snapshot = harness.snapshot();
+            assert_eq!(snapshot.bridges[0].step_ids.len(), 2);
+            assert_eq!(snapshot.bridges[0].want_id, Some(want));
+            snapshot.bridges[0].step_ids[1]
+        };
+        harness.apply(vec![Msg::MoveBridgeStep {
+            bridge_id: bridge.id.clone(),
+            step_id: step2,
+            to_index: 1,
+        }]);
+        let snapshot = harness.snapshot();
+        assert_eq!(snapshot.bridges[0].step_ids, vec![step2, step1]);
+        assert_eq!(snapshot.bridges[0].want_id, Some(want));
+        // The first step now reads the Have table, the second the first's result.
+        let binding = |from: u64, to: u64| {
+            snapshot
+                .arrows
+                .iter()
+                .find(|arrow| arrow.from == from && arrow.to == to)
+                .map(|arrow| arrow.binding.clone())
+        };
+        assert!(
+            snapshot.bridges[0]
+                .have_ids
+                .iter()
+                .any(|have| binding(*have, step2).is_some())
+        );
+        assert!(binding(step2, step1).is_none());
+        harness.apply(vec![Msg::RemoveBridgeStep {
+            bridge_id: bridge.id.clone(),
+            step_id: step2,
+        }]);
+        let snapshot = harness.snapshot();
+        assert_eq!(snapshot.bridges[0].step_ids, vec![step1]);
+        assert_eq!(snapshot.bridges[0].want_id, Some(want));
+        // The removed step's block stays on the Canvas.
+        assert!(snapshot.blocks.iter().any(|block| block.id == step2));
+
+        // Auto-run toggle is stored.
+        harness.apply(vec![Msg::SetBridgeAutoRun {
+            bridge_id: bridge.id.clone(),
+            enabled: false,
+        }]);
+        assert!(!harness.snapshot().bridges[0].auto_run);
+
+        // Moving an Example frame moves every member by the same delta.
+        let example = harness.snapshot().examples[0].clone();
+        let members_before: Vec<_> = example
+            .members
+            .iter()
+            .map(|id| (*id, harness.block(*id).pos))
+            .collect();
+        harness.apply(vec![Msg::MoveExample {
+            example_id: example.id.clone(),
+            delta: egui::vec2(40.0, -15.0),
+        }]);
+        let moved = harness.snapshot().examples[0].clone();
+        assert_eq!(moved.x, example.x + 40.0);
+        assert_eq!(moved.y, example.y - 15.0);
+        for (id, pos) in &members_before {
+            let now = harness
+                .snapshot()
+                .blocks
+                .iter()
+                .find(|b| b.id == *id)
+                .unwrap()
+                .pos;
+            assert_eq!(now, *pos + egui::vec2(40.0, -15.0));
+        }
+
+        // A selection of two loose tables asks for the role of each table
+        // still on the default role; SetRole answers and the question clears.
+        let left = harness.add_table(&["sku", "qty"], &[&["A-100", "4"]]);
+        let right = harness.add_table(&["sku", "qty"], &[&["B-205", "2"]]);
+        harness.apply(vec![Msg::SelectBlock {
+            id: left,
+            toggle: false,
+        }]);
+        harness.apply(vec![Msg::SelectBlock {
+            id: right,
+            toggle: true,
+        }]);
+        assert_eq!(harness.snapshot().selection, vec![left, right]);
+        harness.apply(vec![Msg::MakeExample {
+            member_ids: vec![left, right],
+            ask_roles: true,
+        }]);
+        let snapshot = harness.snapshot();
+        let question = snapshot.role_question.clone().expect("roles are asked");
+        assert_eq!(question.table_ids, vec![left, right]);
+        assert_eq!(snapshot.examples.len(), 2);
+        harness.apply(vec![Msg::SetRole {
+            id: left,
+            role: "have".into(),
+        }]);
+        assert_eq!(
+            harness.snapshot().role_question.unwrap().table_ids,
+            vec![right]
+        );
+        harness.apply(vec![Msg::SetRole {
+            id: right,
+            role: "want".into(),
+        }]);
+        let snapshot = harness.snapshot();
+        assert!(snapshot.role_question.is_none());
+        assert_eq!(harness.block(right).role, BlockRole::Want);
+    }
+
+    /// `canvas verify <folder>` (via `verify_folder`): a folder whose
+    /// bridge reaches ✓ passes; the unsolved example canvas fails with the
+    /// goal's diff summary; a folder without a canvas is an error, not a pass.
+    #[test]
+    fn verify_folder_passes_a_solved_bridge_and_fails_a_gap() {
+        let folder = TempWorkspace::new();
+        // The unsolved example bridge is a failure, with the gap in words.
+        {
+            let mut workspace = Workspace::open(folder.path(), Start::Example).unwrap();
+            workspace.apply(&[Msg::SetFlowMode(true)]).unwrap();
+            workspace.wait_for_runs(WAIT).unwrap();
+        }
+        let (passed, lines) = verify_folder(folder.path()).unwrap();
+        assert!(!passed, "{lines:?}");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("✗ Order line totals: "), "{lines:?}");
+
+        // Solve the bridge through the suggestions, then verify again.
+        let mut harness = Harness::open(Start::Example);
+        harness.workspace.wait_for_runs(WAIT).unwrap();
+        let step = harness.snapshot().bridges[0].step_ids[0];
+        harness.run(step);
+        for _ in 0..8 {
+            let snapshot = harness.snapshot();
+            let bridge = snapshot.bridges[0].clone();
+            if bridge
+                .goal
+                .as_ref()
+                .is_some_and(|goal| goal.tone == Tone::Ok)
+            {
+                break;
+            }
+            let suggestion = bridge.suggestions[0].id.clone();
+            harness.apply(vec![Msg::BridgeSuggestion {
+                bridge_id: bridge.id.clone(),
+                suggestion_id: suggestion,
+            }]);
+            let step = harness.snapshot().bridges[0]
+                .step_ids
+                .last()
+                .copied()
+                .unwrap();
+            harness.apply(vec![Msg::CommitEdit(step), Msg::RunCode(step)]);
+            harness.workspace.wait_for_runs(WAIT).unwrap();
+        }
+        let solved_folder = harness.release_folder();
+        drop(harness);
+        let (passed, lines) = verify_folder(solved_folder.path()).unwrap();
+        assert!(passed, "{lines:?}");
+        assert_eq!(
+            lines,
+            vec!["✓ Order line totals: ✓ Matches Expected line totals".to_owned()]
+        );
+
+        // No canvas at all is an error.
+        let empty = TempWorkspace::new();
+        assert!(verify_folder(empty.path()).is_err());
+    }
+
+    /// The example canvas ships a bridge (Orders → Expected line totals,
+    /// one empty step). Running the empty step shows the gap, and clicking
+    /// the suggested next steps in order — copied columns, add the
+    /// computed `line_total`, choose the want's columns — ends with ✓.
+    #[test]
+    fn the_example_bridge_reaches_match_through_suggested_steps() {
+        let mut harness = Harness::open(Start::Example);
+        harness.workspace.wait_for_runs(WAIT).unwrap();
+        let snapshot = harness.snapshot();
+        let positions_before: Vec<_> = snapshot
+            .blocks
+            .iter()
+            .map(|block| (block.id, block.pos))
+            .collect();
+        assert_eq!(snapshot.bridges.len(), 1);
+        let bridge = snapshot.bridges[0].clone();
+        assert_eq!(bridge.title, "Order line totals");
+        let orders = harness.titled("Orders").id;
+        let want = harness.titled("Expected line totals").id;
+        assert_eq!(bridge.have_ids, vec![orders]);
+        assert_eq!(bridge.want_id, Some(want));
+        assert_eq!(bridge.step_ids.len(), 1);
+        let step = bridge.step_ids[0];
+        // The Example frame holds the Have and the Want tables.
+        assert_eq!(snapshot.examples.len(), 1);
+        assert_eq!(snapshot.examples[0].title, "Order line totals");
+        assert!(snapshot.examples[0].members.contains(&orders));
+        assert!(snapshot.examples[0].members.contains(&want));
+
+        // The empty step runs and returns no columns: the goal bar shows the
+        // gap and the first suggestion fills the step from the Have columns.
+        harness.run(step);
+        let snapshot = harness.snapshot();
+        let bridge = snapshot.bridges[0].clone();
+        assert!(
+            bridge.goal.as_ref().unwrap().text.starts_with("✗ "),
+            "{:?}",
+            bridge.goal
+        );
+        assert_eq!(bridge.suggestions[0].id, "copy_columns");
+        assert_eq!(bridge.suggestions[0].text, "Start from the Orders columns");
+
+        // Click the suggestions in order until the goal turns ✓.
+        let mut applied = Vec::new();
+        for _ in 0..8 {
+            let snapshot = harness.snapshot();
+            let bridge = snapshot.bridges[0].clone();
+            let goal = bridge.goal.as_ref().unwrap();
+            if goal.tone == Tone::Ok {
+                break;
+            }
+            let Some(suggestion) = bridge.suggestions.first() else {
+                panic!("no suggestion left; goal: {}", goal.text);
+            };
+            applied.push(suggestion.id.clone());
+            harness.apply(vec![Msg::BridgeSuggestion {
+                bridge_id: bridge.id.clone(),
+                suggestion_id: suggestion.id.clone(),
+            }]);
+            let step = harness.snapshot().bridges[0]
+                .step_ids
+                .last()
+                .copied()
+                .unwrap();
+            harness.apply(vec![Msg::CommitEdit(step), Msg::RunCode(step)]);
+            harness.workspace.wait_for_runs(WAIT).unwrap();
+        }
+        assert_eq!(
+            applied,
+            vec!["copy_columns", "add_column_line_total", "choose_columns"]
+        );
+        let snapshot = harness.snapshot();
+        let bridge = snapshot.bridges[0].clone();
+        assert_eq!(
+            bridge.goal.as_ref().unwrap().text,
+            "✓ Matches Expected line totals"
+        );
+        assert_eq!(bridge.goal.as_ref().unwrap().tone, Tone::Ok);
+        assert!(bridge.suggestions.is_empty());
+        assert_eq!(bridge.want_id, Some(want));
+        // The saved canvas positions did not move while the bridge grew.
+        for (id, pos) in &positions_before {
+            assert_eq!(harness.block(*id).pos, *pos);
+        }
+        // The bridge is part of the manifest and reopens: the first
+        // suggestion filled the empty step in, the other two added steps.
+        let folder = harness.release_folder();
+        drop(harness);
+        let manifest = CanvasManifest::load(folder.path().join(".canvas.yaml")).unwrap();
+        assert_eq!(manifest.bridges.len(), 1);
+        assert_eq!(manifest.bridges[0].steps.len(), 3);
+        let reopened = Workspace::open(folder.path(), Start::Blank).unwrap();
+        let snapshot = reopened.snapshot().unwrap();
+        assert_eq!(
+            snapshot.bridges[0].goal.as_ref().unwrap().text,
+            "✓ Matches Expected line totals"
+        );
     }
 }

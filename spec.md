@@ -380,14 +380,14 @@ examples:                           # planned
 5. **Fix and repeat** until every Example shows `✓`.
 6. **Keep it honest:** a pass becomes stale when a want, a have or the code changes; "Accept actual as want" commits a new want revision only after showing the diff and confirming; a headless `canvas verify <folder>` runs everything and exits non-zero on failure for CI.
 
-### Bridge: from Have to Want, one step at a time (planned)
+### Bridge: from Have to Want, one step at a time (built: first slice)
 
 A **bridge** is the notebook form of the Have/Want loop for analysts: the starting data is pinned at the top, the expected result at the bottom, and the analyst fills in small steps between them until the bottom turns green. It is the same document as everywhere else, with no special block kinds.
 
-* **Model:** an Example (its have and want tables) plus an ordered list of steps, which are ordinary Code blocks connected in a chain by ordinary arrows. The last step's output is paired with the Want explicitly, and the pairing is updated, with a status line, when steps are added, removed or reordered.
+* **Model (built):** an Example (its have and want tables) plus an ordered list of steps, which are ordinary Code blocks connected in a chain by ordinary arrows. The last step's output is paired with the Want explicitly (`bridge.want`, saved by UUID), and the pairing is kept, with a status line, when steps are added, removed or reordered. All bridge state (steps, pairing, step chips, goal, suggestions, auto-run) lives in Lua (`lua/bridge.lua`); Rust only draws it.
 
 ```yaml
-bridges:                            # planned
+bridges:                            # built
 - id: bridge-1
   title: Order line totals
   example: example-1                # have and want tables
@@ -395,11 +395,11 @@ bridges:                            # planned
   auto_run: true
 ```
 
-* **Adding a step** between A and B creates explicit arrows A → new → B. A step reads the previous result as a named input ("reads: Paid orders"), so nothing is implicit and the Canvas view shows the same chain.
-* **Seeing progress:** a goal bar under the Want summarizes the diff between the last output and the Want (columns, rows, % of cells) and opens the full diff. Each step's output shows how many want columns it already has with matching values, so the analyst sees which step helped.
-* **Suggested next step:** rules over the diff propose one-click steps in plain words: missing column → add column; extra rows → keep matching rows; fewer rows with totals → group and sum; extra columns → choose columns; same rows in another order → sort. Suggestions never insert anything without a click.
-* **Form steps:** common operations (filter, add column, choose and rename, group and sum, join, sort) are small forms that write plain Starlark from the snippet library. **Show code** reveals and edits it; a hand-edited step stays a code step. Analysts can finish without writing code; developers see exactly what runs.
-* **Automatic runs:** in a bridge, committing a step reruns the steps after it (cached, committed code only). A visible toggle turns this off.
+* **Adding a step (built)** between A and B creates explicit arrows A → new → B. A step reads the previous result as a named input ("reads: Paid orders"), so nothing is implicit and the Canvas view shows the same chain. **+ Add step** sits above the first step and after every step; steps can be removed from the bridge (their block stays) and reordered.
+* **Seeing progress (built):** a goal bar pinned under the Want (`✗ 2 of 4 columns match · 5 of 6 rows match · 83% of cells match`, or `✓ Matches Expected line totals`) summarizes the diff between the last output and the Want (opening the full diff is still planned). Each step shows a chip with how many want columns it already has with matching values, so the analyst sees which step helped.
+* **Suggested next step (built):** rules over the diff propose one-click steps in plain words: empty first step → start from the Have columns; missing column → add column; extra columns → choose columns; extra rows → keep matching rows; fewer rows with totals → group and sum; same rows in another order → sort. Suggestions never insert anything without a click.
+* **Form steps (built):** common operations (filter, add column, choose and rename, group and sum, join, sort) are small forms that write plain Starlark from the snippet library (`snippets.form`). The inserted step opens in edit mode so its code is visible and editable; a hand-edited step stays a code step. Analysts can finish without writing code; developers see exactly what runs.
+* **Automatic runs (built):** in a bridge, committing a step reruns the steps after it (cached, committed code only). A visible toggle in the bridge header turns this off and is saved with the bridge.
 * **Several cases:** a case switcher runs the same steps against each Example of the bridge (`2 of 3 pass`).
 
 **What a PM would hold the line on:**

@@ -11,6 +11,32 @@ fn window_size() -> Result<(egui::Vec2, Option<(f32, f32)>), String> {
 }
 
 fn main() -> eframe::Result<()> {
+    // Headless check for CI or a Git hook:
+    //   canvas_tables_code_text verify <folder>
+    // runs every Code block, checks every bridge's goal (or want table)
+    // and exits non-zero on any failure.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("verify") {
+        let folder = args.get(1).map(String::as_str).unwrap_or(".");
+        match workspace::verify_folder(folder) {
+            Ok((true, lines)) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                std::process::exit(0);
+            }
+            Ok((false, lines)) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                std::process::exit(1);
+            }
+            Err(error) => {
+                eprintln!("verify: {error}");
+                std::process::exit(2);
+            }
+        }
+    }
     let (size, saved_window) = match window_size() {
         Ok(size) => size,
         Err(error) => {

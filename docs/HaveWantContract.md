@@ -25,11 +25,11 @@ matched. An unmatched want table shows "no match yet".
 Equal hashes mean the same columns in the same order, the same types and the
 same rows in the same order — `4` and `"4"` differ ([[TableTyping]]).
 
-Today roles are set by the example canvas or by editing `role:` in
+Roles are set with the header's role picker, or by editing `role:` in
 `.canvas.yaml`. The example canvas ships with a want table that the line
 totals match exactly, plus an exercise that fails until you fix a column name.
 
-## Example frames and bridges (planned)
+## Example frames and bridges (built: first slice)
 
 - An **Example frame** groups one scenario — its have tables, want tables and
   notes — in two lanes (Have | Want). Membership is stored in the
@@ -40,7 +40,11 @@ totals match exactly, plus an exercise that fails until you fix a column name.
 - A **bridge** is the notebook form of the loop (see [[LinearView]]):
   starting data pinned at the top, expected result at the bottom, small
   steps in between, a goal bar summarizing the diff, suggested next steps
-  and form steps that write plain Starlark.
+  and form steps that write plain Starlark. Bridges live in `lua/bridge.lua`
+  and are stored in `.canvas.yaml`; the example canvas ships one, and
+  `canvas verify <folder>` checks them headlessly.
+- Dragging an Example frame's title bar moves its members with it;
+  "Make example from selection" asks for each table's role (`have` or `want`).
 - Comparison options will let a want table declare relaxations (ignore row
   order, round floats) — always shown on the badge.
 

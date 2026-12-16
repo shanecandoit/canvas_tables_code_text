@@ -536,25 +536,43 @@ fn add_step_row(
                         }
                         ui.separator();
                         for form in [
-                            ("filter", "Keep rows where…", "Filter the rows by a column test"),
-                            ("add_column", "Add column = expression", "Copy the rows and add a worked-out column"),
-                            ("choose_columns", "Choose and rename columns", "Keep only some columns, in order"),
-                            ("group_sum", "Group and sum", "One row per value of a text column, adding up a number column"),
-                            ("join", "Join with another table", "Add columns from a second table whose key matches"),
+                            (
+                                "filter",
+                                "Keep rows where…",
+                                "Filter the rows by a column test",
+                            ),
+                            (
+                                "add_column",
+                                "Add column = expression",
+                                "Copy the rows and add a worked-out column",
+                            ),
+                            (
+                                "choose_columns",
+                                "Choose and rename columns",
+                                "Keep only some columns, in order",
+                            ),
+                            (
+                                "group_sum",
+                                "Group and sum",
+                                "One row per value of a text column, adding up a number column",
+                            ),
+                            (
+                                "join",
+                                "Join with another table",
+                                "Add columns from a second table whose key matches",
+                            ),
                             ("sort", "Sort", "Order the rows by a column"),
                         ] {
-                            if ui
-                                .button(form.1)
-                                .on_hover_text(form.2)
-                                .clicked()
-                            {
+                            if ui.button(form.1).on_hover_text(form.2).clicked() {
                                 open_form_dialog(ui.ctx(), form.0, after_step);
                                 ui.close_menu();
                             }
                         }
                     })
                     .response
-                    .on_hover_text("Insert a step here; it reads the step above (or the Have tables)");
+                    .on_hover_text(
+                        "Insert a step here; it reads the step above (or the Have tables)",
+                    );
                 },
             );
         },
@@ -577,61 +595,59 @@ fn render_goal_card(
         .stroke(Stroke::new(1.0_f32, Color32::from_gray(62)))
         .inner_margin(egui::Margin::symmetric(CARD_MARGIN, 8.0))
         .show(ui, |ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(inner, 0.0),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.push_id(egui::Id::new(("bridge-want", block.id)), |ui| {
-                        ui.set_min_width(inner);
-                        ui.set_max_width(inner);
-                        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(inner, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.push_id(egui::Id::new(("bridge-want", block.id)), |ui| {
+                    ui.set_min_width(inner);
+                    ui.set_max_width(inner);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(title_of(block)).strong()).truncate(),
+                        );
+                        if let Some(badge) = &block.badge {
                             ui.add(
-                                egui::Label::new(RichText::new(title_of(block)).strong())
-                                    .truncate(),
-                            );
-                            if let Some(badge) = &block.badge {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&badge.text)
-                                            .small()
-                                            .color(tone_color(badge.tone)),
-                                    )
-                                    .truncate(),
+                                egui::Label::new(
+                                    RichText::new(&badge.text)
+                                        .small()
+                                        .color(tone_color(badge.tone)),
                                 )
-                                .on_hover_text(
-                                    badge.hint.as_deref().unwrap_or(&badge.text),
-                                );
-                            }
-                        });
-                        if let BlockContent::Table(table) = &block.content {
-                            let total = table.rows.len();
-                            let shown = table.rows.iter().take(TABLE_PREVIEW_ROWS).cloned().collect();
-                            let preview = BlockContent::Table(TableData {
-                                columns: table.columns.clone(),
-                                rows: shown,
-                            });
-                            let height = 22.0 * (preview_rows(&preview) as f32 + 1.0) + 4.0;
-                            render_block_content(
-                                ui,
-                                block,
-                                &preview,
-                                false,
-                                Vec2::new(inner, height),
-                                msgs,
-                            );
-                            if total > TABLE_PREVIEW_ROWS {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Showing {TABLE_PREVIEW_ROWS} of {total} rows"
-                                    ))
-                                    .small()
-                                    .color(MUTED_COLOR),
-                                );
-                            }
+                                .truncate(),
+                            )
+                            .on_hover_text(badge.hint.as_deref().unwrap_or(&badge.text));
                         }
                     });
-                },
-            );
+                    if let BlockContent::Table(table) = &block.content {
+                        let total = table.rows.len();
+                        let shown = table
+                            .rows
+                            .iter()
+                            .take(TABLE_PREVIEW_ROWS)
+                            .cloned()
+                            .collect();
+                        let preview = BlockContent::Table(TableData {
+                            columns: table.columns.clone(),
+                            rows: shown,
+                        });
+                        let height = 22.0 * (preview_rows(&preview) as f32 + 1.0) + 4.0;
+                        render_block_content(
+                            ui,
+                            block,
+                            &preview,
+                            false,
+                            Vec2::new(inner, height),
+                            msgs,
+                        );
+                        if total > TABLE_PREVIEW_ROWS {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Showing {TABLE_PREVIEW_ROWS} of {total} rows"
+                                ))
+                                .small()
+                                .color(MUTED_COLOR),
+                            );
+                        }
+                    }
+                });
+            });
         });
 }
 
@@ -790,7 +806,9 @@ fn render_form_dialog(
                 "columns": dialog.columns.iter().filter(|(_, on)| *on).map(|(name, _)| name.clone()).collect::<Vec<_>>()
             }),
             "group_sum" => serde_json::json!({ "key": dialog.column }),
-            "sort" => serde_json::json!({ "column": dialog.column, "descending": dialog.descending }),
+            "sort" => {
+                serde_json::json!({ "column": dialog.column, "descending": dialog.descending })
+            }
             _ => serde_json::json!({}),
         };
         let kind = match dialog.kind.as_str() {
@@ -840,11 +858,7 @@ fn default_columns(
 
 /// Open the form dialog for `kind`; the caller fills fields by messaging
 /// with defaults when the dialog is dismissed without a choice.
-fn open_form_dialog(
-    ctx: &egui::Context,
-    kind: &str,
-    after_step: Option<u64>,
-) {
+fn open_form_dialog(ctx: &egui::Context, kind: &str, after_step: Option<u64>) {
     ctx.data_mut(|data| {
         data.insert_temp(
             form_dialog_id(),
@@ -1240,6 +1254,46 @@ mod tests {
         assert!(long[2].x < middle.left() && long[3].x < middle.left());
         assert!(long[1].y > from.bottom() && long[1].y < middle.top());
         assert!(long[4].y > middle.bottom() && long[4].y < last.top());
+    }
+
+    /// The bridge page draws its pinned Have, steps, goal bar, suggestions
+    /// and form controls without panicking, and emits no messages unless
+    /// something is clicked.
+    #[test]
+    fn flow_renders_a_bridge_page_with_pinned_have_want_and_goal() {
+        use crate::lua::Start;
+        use crate::test_support::TempWorkspace;
+        let folder = TempWorkspace::new();
+        let mut workspace = crate::workspace::Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[
+                Msg::AddBlock(BlockKind::Table),
+                Msg::NewBridge { example_id: None },
+            ])
+            .unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+        assert_eq!(snapshot.bridges.len(), 1);
+        assert!(snapshot.flow_mode);
+        for width in [420.0, 1280.0] {
+            let ctx = egui::Context::default();
+            let mut messages = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 800.0))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render(
+                        ui,
+                        ui.available_rect_before_wrap(),
+                        &snapshot,
+                        &mut messages,
+                    );
+                });
+            });
+            assert!(!output.shapes.is_empty());
+            assert!(messages.is_empty(), "{} messages emitted", messages.len());
+        }
     }
 
     #[test]

@@ -144,6 +144,42 @@ return function(document, blocks)
         return example
     end
 
+    -- An Example frame around an explicit set of existing blocks, with a
+    -- title and the frame wrapped around their bounds. Roles stay as they
+    -- are: the sample canvas uses this for its bridge.
+    local function create_from_members(title, ids)
+        local members = {}
+        for _, id in ipairs(ids or {}) do
+            local block = find_block(id)
+            if block and block.kind ~= "code" then
+                table.insert(members, block)
+            end
+        end
+        if #members == 0 then
+            return nil
+        end
+        local min_x, min_y, max_x, max_y
+        for _, block in ipairs(members) do
+            min_x = math.min(min_x or block.x, block.x)
+            min_y = math.min(min_y or block.y, block.y)
+            max_x = math.max(max_x or (block.x + block.width), block.x + block.width)
+            max_y = math.max(max_y or (block.y + block.height), block.y + block.height)
+        end
+        local example = {
+            id = next_id(),
+            title = title or ("Example " .. (#document.examples + 1)),
+            x = min_x - PAD, y = min_y - TITLE - PAD,
+            width = (max_x - min_x) + PAD * 2,
+            height = (max_y - min_y) + TITLE + PAD * 2,
+            members = {}, compare = "exact",
+        }
+        for _, block in ipairs(members) do
+            table.insert(example.members, block.id)
+        end
+        table.insert(document.examples, example)
+        return example
+    end
+
     -- Move an Example frame; its members move with it. The frame is a group,
     -- not a region: roles never change when a block is dragged out.
     local function move(id, dx, dy)
@@ -261,6 +297,7 @@ return function(document, blocks)
         find = find,
         create_new = create_new,
         make_from_ids = make_from_ids,
+        create_from_members = create_from_members,
         move = move,
         remove = remove,
         prune = prune,

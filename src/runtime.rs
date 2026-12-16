@@ -452,7 +452,9 @@ fn cell_expr(cell: &TableCell) -> Result<String, String> {
         TableCell::Null => Ok("None".into()),
         TableCell::Bool(value) => Ok(if *value { "True" } else { "False" }.into()),
         TableCell::Int(value) => Ok(value.to_string()),
-        TableCell::Float(value) if value.is_finite() => Ok(value.to_string()),
+        // Debug keeps the decimal point on whole floats ("50.0"), so a float
+        // column stays a float column when read back in Starlark.
+        TableCell::Float(value) if value.is_finite() => Ok(format!("{value:?}")),
         TableCell::Float(_) => Err("non-finite values cannot be passed into Starlark".into()),
         TableCell::String(value) => starlark_string(value),
     }
