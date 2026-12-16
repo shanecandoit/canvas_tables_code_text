@@ -11,7 +11,7 @@
 
 use egui::text::{FontData, FontDefinitions, FontFamily};
 
-const INTER_VARIABLE: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
+const INTER_REGULAR: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
 const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
 
 /// Build the font set for the whole app. Falls back to egui's defaults
@@ -21,7 +21,7 @@ pub fn definitions() -> FontDefinitions {
 
     fonts
         .font_data
-        .insert("inter".to_owned(), FontData::from_static(INTER_VARIABLE));
+        .insert("inter".to_owned(), FontData::from_static(INTER_REGULAR));
     fonts.font_data.insert(
         "jetbrains-mono".to_owned(),
         FontData::from_static(JETBRAINS_MONO_REGULAR),

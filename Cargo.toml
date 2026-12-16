@@ -19,3 +19,8 @@ starlark = "0.14.3"
 anyhow = "1.0"
 serde-value = "0.7"
 png = "0.18"
+
+[profile.release]
+# Removes native symbol metadata from shipped binaries; it does not pack them.
+# Use CARGO_PROFILE_RELEASE_STRIP=none to retain symbols for native debugging.
+strip = "symbols"

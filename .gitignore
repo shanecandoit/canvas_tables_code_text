@@ -1,4 +1,8 @@
 /target
 /screenshots/*.png
+/logs/
+# Temporary manifest files left by an interrupted save
+/.canvas-*.tmp
 # Workspace data written when the app runs from the repo root
 /.objects/
+.DS_Store

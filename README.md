@@ -30,6 +30,9 @@ Run `make release` to build the release binary in the foreground and receive
 its exit status. Other targets: `make build`, `make check`, `make clippy`,
 `make fmt`, `make test`, `make clean`.
 
+Release builds omit native symbol metadata to reduce binary size. To retain
+symbols for native debugging, run `CARGO_PROFILE_RELEASE_STRIP=none cargo build --release`.
+
 ## The example canvas
 
 In a new workspace, the window opens on a sample canvas (`lua/example.lua`):
