@@ -192,10 +192,10 @@ Later, once sharing between people exists:
 
 * [[UiFriendliness]] and Onboarding
 What makes the app easy to pick up and comfortable for long sessions. As elsewhere, Lua decides what a control does and what a label says; Rust draws.
-Done: toolbar drawn above blocks; UI scale controls (`− 100% +`, `Ctrl+Plus` / `Ctrl+Minus` / `Ctrl+0`, owned by Lua); sample canvas with a failing exercise; confirmed New canvas and Load example; empty-canvas hint; header button tooltips, delete confirmation and Undo delete; Fit all and Actual size; bottom-left status area.
+Done: toolbar drawn above blocks; UI scale controls (`− 100% +`, `Ctrl+Plus` / `Ctrl+Minus` / `Ctrl+0`, owned by Lua); the UI scale and window size are remembered in the `.canvas.yaml` (Lua decides the presets and bounds); sample canvas with a failing exercise; confirmed New canvas and Load example; empty-canvas hint; header button tooltips, delete confirmation and Undo delete; Fit all and Actual size; bottom-left status area.
 
 Polish already planned:
-1. [ ] Remember the UI scale and window size between sessions (the camera is already saved in the `.canvas.yaml` viewport).
+1. [x] Remember the UI scale and window size between sessions (the camera is already saved in the `.canvas.yaml` viewport).
 2. [ ] Add a shortcuts overlay (`F1` or a `?` button) listing every shortcut, so they can be found without the README. Generate it from the keymap (task 17).
 3. [ ] Edit a block's title in place (double-click the header). Ask before renaming the `inputs.<name>` it feeds, since code refers to it.
 4. [ ] Make the off-screen edge arrows clickable to jump to their block, and merge edge arrows that overlap.

@@ -56,7 +56,7 @@ Keyboard mapping (which key does what) and the minimum block size. Selection, to
 ### Typography and rendering
 
 * Bundled proportional fonts for UI and notes and a monospace font for code and table cells, loaded into `egui::FontDefinitions` (built). A test checks that every symbol the UI draws has a glyph.
-* The UI scale (67% to 200%) is owned by Lua and combined with the native display scale; egui's own keyboard zoom is off (built).
+* The UI scale (67% to 200%) is owned by Lua and combined with the native display scale; egui's own keyboard zoom is off (built). Lua also keeps `ui_scale` and the window size in the manifest, so both survive a restart; a remembered scale snaps to the nearest preset and a remembered window size clamps to the minimum (built).
 * The toolbar and scale controls are drawn on a layer above the blocks (built).
 * Below a zoom threshold (for example `zoom < 0.45`), blocks render as compact cards with title, type, role and hash prefix (partly built: **Fit all** shows compact cards).
 
@@ -147,6 +147,10 @@ viewport:
   pan_x: 0                          # saved as whole numbers
   pan_y: 0
   zoom: 1.0
+ui_scale: 1.25                      # remembered like the camera (absent means 100%)
+window:                             # window size last session; absent means the default
+  width: 1400
+  height: 900
 blocks:
 - id: 1
   uuid: 019b24e8-7c10-7a2b-8f31-4e920a11c004

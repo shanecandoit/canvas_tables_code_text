@@ -486,15 +486,10 @@ mod tests {
     fn ui_scale_and_window_size_are_remembered_between_sessions() {
         let folder = TempWorkspace::new();
         {
-            let mut workspace = Workspace::open_with_start(
-                folder.path(),
-                Start::Blank,
-                Some((1280.0, 800.0)),
-            )
-            .unwrap();
-            workspace
-                .apply(&[Msg::ScaleUi(1), Msg::ScaleUi(1)])
-                .unwrap();
+            let mut workspace =
+                Workspace::open_with_start(folder.path(), Start::Blank, Some((1280.0, 800.0)))
+                    .unwrap();
+            workspace.apply(&[Msg::ScaleUi(1)]).unwrap();
             workspace.report_window_size(1512.0, 944.0);
             // The size is saved a frame later, so give it one.
             workspace.apply(&[]).unwrap();
@@ -519,14 +514,16 @@ mod tests {
     }
 
     /// A new workspace reports no remembered size, so the host keeps its
-    /// default, and a scale step at the end of the preset list is a no-op.
+    /// default, and `ScaleUi(0)` (the toolbar reset) goes back to 100%.
     #[test]
     fn a_new_workspace_has_no_remembered_window_and_scale_steps_clamp() {
         let folder = TempWorkspace::new();
         assert_eq!(Workspace::window_size(folder.path()).unwrap(), None);
         let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace.apply(&[Msg::ScaleUi(100)]).unwrap();
+        assert_eq!(workspace.snapshot().unwrap().ui_scale_label, "200%");
         workspace
-            .apply(&[Msg::ScaleUi(100), Msg::ScaleUi(-100)])
+            .apply(&[Msg::ScaleUi(-100), Msg::ScaleUi(0)])
             .unwrap();
         assert_eq!(workspace.snapshot().unwrap().ui_scale_label, "100%");
     }
@@ -540,9 +537,15 @@ mod tests {
         manifest.ui_scale = 0.62;
         manifest.window = Some(crate::manifest::WindowSize {
             width: 10.0,
-            height: f32::NAN,
+            height: 300.0,
         });
         manifest.save(folder.path().join(".canvas.yaml")).unwrap();
+        // `save` rounds and cannot write a NaN, so hand-edit like a user.
+        let path = folder.path().join(".canvas.yaml");
+        let yaml = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("height: 300", "height: .nan");
+        std::fs::write(&path, yaml).unwrap();
 
         let workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
         let snapshot = workspace.snapshot().unwrap();

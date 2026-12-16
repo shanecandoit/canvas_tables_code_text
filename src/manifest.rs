@@ -196,6 +196,11 @@ impl CanvasManifest {
         let viewport = document.get_mut("viewport").ok_or_else(invalid_layout)?;
         round_field(viewport, "pan_x", false)?;
         round_field(viewport, "pan_y", false)?;
+        if let Some(window) = document.get_mut("window") {
+            for key in ["width", "height"] {
+                round_field(window, key, true)?;
+            }
+        }
         let blocks = document
             .get_mut("blocks")
             .and_then(serde_yaml::Value::as_sequence_mut)
@@ -267,6 +272,43 @@ fn round_field(value: &mut serde_yaml::Value, key: &str, dimension: bool) -> std
 mod tests {
     use super::*;
     use crate::test_support::TempWorkspace;
+
+    /// UI scale and window size are Rust fields and YAML lines; Lua decides
+    /// which values mean something (see workspace tests).
+    #[test]
+    fn ui_scale_and_window_size_round_trip_and_older_files_default() {
+        let folder = TempWorkspace::new();
+        let path = folder.path().join(".canvas.yaml");
+        let mut manifest = CanvasManifest::new("Test".into());
+        manifest.ui_scale = 1.25;
+        manifest.window = Some(WindowSize {
+            width: 1400.0,
+            height: 900.0,
+        });
+        manifest.save(&path).unwrap();
+        let yaml = std::fs::read_to_string(&path).unwrap();
+        for line in ["ui_scale: 1.25", "window:", "width: 1400", "height: 900"] {
+            assert!(yaml.lines().any(|actual| actual.trim() == line), "{yaml}");
+        }
+        let loaded = CanvasManifest::load(&path).unwrap();
+        assert_eq!(loaded.ui_scale, 1.25);
+        assert_eq!(loaded.window, manifest.window);
+
+        let older = yaml
+            .lines()
+            .filter(|line| {
+                !line.trim_start().starts_with("ui_scale")
+                    && !line.trim_start().starts_with("window")
+                    && !line.trim_start().starts_with("width")
+                    && !line.trim_start().starts_with("height")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, older).unwrap();
+        let loaded = CanvasManifest::load(&path).unwrap();
+        assert_eq!(loaded.ui_scale, 1.0);
+        assert_eq!(loaded.window, None);
+    }
 
     #[test]
     fn saved_layout_uses_rounded_integers_without_changing_live_values_or_zoom() {
