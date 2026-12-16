@@ -267,7 +267,8 @@ Both views read the same Lua document. Switching never changes coordinates, hash
 * Centred, scrollable column of compact titled cards with status; connections in the gaps, longer ones routed through a side gutter; hover a connection to highlight its endpoints and binding.
 * Editing, commits and runs work in Flow.
 * Planned: notes placed next to the blocks they describe; an animated switch.
-* Known bug: card contents are squeezed to the right edge and egui reports widget ID clashes between cards (seen in the `--demo` Flow screenshot).
+* Fixed: card contents squeezed to the right edge and widget ID clashes between cards.
+* Still wrong (`--demo` Flow screenshot, December 2026): the column starts at the window's left edge (clipped) and stops at about 55% of the width, leaving the right side empty; the connection gutter stacks parallel blue lines on the left with stubs crossing between cards; notes sit below the data they introduce, centred and cut off mid-line; every card repeats **Edit** / **Delete…** buttons and a tooltip that duplicates its header; headers say `Table #4` and `have`; tables in neighbouring cards align differently; gaps between cards exist only to make room for lines.
 
 ### Flow as a notebook (planned)
 
@@ -303,6 +304,39 @@ Flow should read like a simple Jupyter notebook that an analyst can use without 
 |   Next: rows differ in line_total → Show diff    |
 +--------------------------------------------------+
 ```
+
+### Flow layout: a reading column and a side rail (planned)
+
+The page should read like a short report: one calm column you read top to bottom, and a side rail that answers "where am I, what does this read, is it right?".
+
+```
++------------------------------------------------------------------------+
+| File  Add ▾   Canvas | Flow   Run all (2)                    Outline ▸ |
++----+--------------------------------------------+----------------------+
+| ✓  | Line totals                            ⋯   | OUTLINE              |
+|    | reads: Orders                              |  Orders              |
+|    | def transform(inputs): …          ▶ Run    | ✓ Line totals        |
+|    | → Line totals · 6 rows · 4 cols            | ✗ Exercise: fix me   |
+|    |   order_id  sku    qty  line_total         |   Revenue by category|
+|    |   1001      A-100  4    50.0               |                      |
+|    |   … Show all 6 rows                        | SELECTED             |
++----+--------------------------------------------+  Line totals         |
+| ✗  | Exercise: fix me                       ⋯   |  reads Orders        |
+|    | transform.star:6 unknown key "quantity"    |  feeds Line totals   |
+|    |   Open at line 6                           |  ✓ matches Expected  |
++----+--------------------------------------------+----------------------+
+ status gutter       reading column (≤ 960 pt)         rail (≈ 300 pt)
+```
+
+* **Use the width on purpose.** The reading column is centred with a maximum width (about 960 points at 100%); never clipped at the left edge. When the window is wide enough, a right rail holds the outline, the selected cell's details (reads, feeds, run status, Have/Want result) and, in a bridge, the goal bar. When it is narrow, the rail collapses to a button. Wide tables may break out of the column to the full width, like figures in a report.
+* **Use the left margin for status, not wiring.** A narrow status gutter shows each cell's state (`✓`, `✗`, `…`, `out of date`), like Jupyter's `In [3]` prompts, so failures can be found by scanning down the left edge.
+* **No lines by default.** Dependencies are written as chips ("reads: Orders", "→ Line totals"). Connection lines appear only for the hovered or selected cell, drawn in the gap beside it, never as a permanent gutter. The order of the page already shows the flow.
+* **Sections, not boxes.** A Code cell and its outputs form one section; an input used by one cell sits directly above it; shared inputs go in a **Data** section at the top; intro notes come first, and other notes sit above the cell they describe. Separate sections with spacing and a thin rule instead of heavy borders, with less vertical space between them.
+* **Quiet headers.** Title left-aligned in full contrast; kind and role as a coloured left edge, with words only in technical mode; no `#4`; actions in a `⋯` menu that appears on hover or focus, plus the one primary action (**Run** for code, **Edit** for notes and tables). No tooltip that repeats the header.
+* **Readable content.** Notes left-aligned, rendered as simple Markdown, shown in full or collapsed with **more**; tables use one style everywhere (numbers right, text left, header aligned with its column) with a 5-row preview and **Show all**.
+* **Stay put.** Running, collapsing or editing never makes the page jump; the selected cell keeps its position on screen.
+
+**PM view.** Flow is the screen analysts will live in, and first impressions are set by it. Fix what makes it look broken (clipping, lines, centred and cut-off text, repeated buttons) before adding features; these are small changes with a large effect. Acceptance check from a screenshot of the example at 100% and 200%: nothing clipped, no connection lines unless something is hovered, at most two visible controls per cell, every failing cell findable from the left margin, and no empty half-screen on a wide window. Then the rail, which is also where the bridge goal bar lives.
 
 ---
 

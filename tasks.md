@@ -5,9 +5,10 @@ Ground rules: app logic goes in Lua wherever it can (what a control does, what a
 
 Next up — HaveWant and FlowNotebook, in this order (the analyst workflow; everything else waits):
 1. HaveWantContract 1–2 finish: a selection tool so "Make example from selection" asks for the role of each table without one, and moving an Example frame moves its members.
-2. FlowNotebook 16–18, 21: the bridge slice — New bridge, explicit Want pairing, goal bar, + Add step. Bridge state (steps, pairing, suggestions) is Lua-owned.
-3. FlowNotebook 20, 22: next-step suggestions and form steps writing Starlark from `lua/snippets.lua`.
-4. FlowNotebook 28 + HaveWantContract 18: the example bridge with an end-to-end ✓ test, then headless `canvas verify`.
+2. FlowNotebook 29–34: Flow layout cleanup (centred column, no idle lines, quiet headers, left-aligned notes, status gutter). Small changes; the bridge lives on this page, so it should not look broken first.
+3. FlowNotebook 16–18, 21: the bridge slice — New bridge, explicit Want pairing, goal bar, + Add step. Bridge state (steps, pairing, suggestions) is Lua-owned.
+4. FlowNotebook 20, 22: next-step suggestions and form steps writing Starlark from `lua/snippets.lua`.
+5. FlowNotebook 28 + HaveWantContract 18: the example bridge with an end-to-end ✓ test, then headless `canvas verify`.
 Quick wins after the analyst workflow (small, high value): UiFriendliness 43 (`Ctrl+S` notice), 39 (slim toolbar), 37 (readable tables), 31 (view-only sort and filter), 33 (reload from file), 36 (what changed after a re-run), 23 (Run all out of date).
 Done along the way: FlowNotebook 15 (card layout fix), an e2e test fixing the exercise in Flow across view switches and a reopen (validation 13, partial), UI scale/window persistence (UiFriendliness 1), HaveWantContract 3 (role picker in the block header, roles and explanations in Lua), YamlManifest 3 + HaveWantContract 1 (the `examples` schema entry, validation and an Example frame with two lanes), HaveWantContract 2 (New example; "Make example" wraps every loose table until a selection exists), HaveWantContract 7 (`host.diff_tables` in Rust, Lua formats `✗ 2 of 3 rows differ · missing column total` on the want badge with the compared table in the hover hint).
 
@@ -148,6 +149,19 @@ The goal: an analyst sees their starting data at the top and the result they exp
 25. [ ] Add a simple mode (default for bridges, switchable under View → Show technical details): hide hashes, block numbers and role words; say "Starting data", "Step 2", "Expected result" instead of have, Code #5, want. Technical details stay one hover away.
 26. [ ] When a bridge has several Examples, show a case switcher above the Have ("Case: Refunds ▾ · 2 of 3 pass") so the same steps can be checked against each case without leaving the page.
 27. [ ] Make the steps read like a recipe: each step's title is editable and defaults to what its form does ("Keep rows where status = paid"); the outline (task 8) lists them, so the page doubles as documentation of the transformation.
+
+Flow layout cleanup (see `spec.md` §6 "Flow layout"; problems seen in the `--demo` Flow screenshot):
+29. [ ] Centre the reading column with a maximum width (about 960 points at 100%, scaled with the UI) and never clip it at the left edge. Today it starts at x = 0, cut off, and stops at about 55% of the window.
+30. [ ] Remove the permanent connection gutter. Show dependencies as chips ("reads: Orders", "→ Line totals") and draw lines only for the hovered or selected cell, in the gap beside it. Tighten the gaps between cards that existed only for lines.
+31. [ ] Quiet headers: left-aligned title, no `Table #4`, role as a coloured left edge (words in technical mode only), one primary action (**Run** for code, **Edit** for notes and tables) and the rest in a `⋯` menu shown on hover or focus. Drop the hover tooltip that repeats the header.
+32. [ ] Left-align notes (they are centred in Flow but left-aligned on Canvas), show them in full or collapsed with **more** instead of cutting a line in half, and render simple Markdown (UiFriendliness 41).
+33. [ ] Use one table style in Flow and Canvas: numbers right, text left, headers aligned with their columns, a 5-row preview and **Show all**. Today neighbouring tables align differently.
+34. [ ] Add a status gutter in the left margin with each cell's state (`✓`, `✗`, running, out of date), clickable to jump to the error, so failures can be found by scanning the left edge.
+35. [ ] Group the page into sections: intro notes first; a **Data** section for shared inputs; each Code cell with its outputs as one section; an input used by one cell placed directly above it; other notes above the cell they describe. Separate sections with spacing and a thin rule instead of heavy boxes.
+36. [ ] Add a right rail on wide windows (collapsible, a button on narrow ones): the outline (task 8) with status icons, and the selected cell's details (reads, feeds, run status and time, Have/Want result). In a bridge the goal bar lives here as well as at the bottom.
+37. [ ] Let wide tables break out of the column to the full window width, with horizontal scrolling inside the table only.
+38. [ ] Keep the page steady: running, collapsing, editing or a result arriving never scrolls the selected cell away; new content grows below it.
+39. [ ] Add a Flow screenshot check to the `--demo` run at 100% and 200% UI scale and in a narrow window, with the acceptance list from `spec.md`: nothing clipped, no lines unless hovered, at most two visible controls per cell, failures visible in the left margin, no empty half-screen.
 
 Validation:
 13. [ ] Add tests for branching, shared inputs, multiple outputs, unconnected blocks and Examples, including edits and runs across Canvas/Flow switches. Check that no block is duplicated, no saved position or dependency changes, and drafts and stale/error states remain correct. (Done: e2e test `the_exercise_is_fixed_in_flow_and_survives_reopening` — fail, fix, commit and run in Flow, switch back, reopen from disk; flow order has no duplicates, positions unchanged, draft cleared. Open: branching, shared inputs, multiple outputs, Examples.)
