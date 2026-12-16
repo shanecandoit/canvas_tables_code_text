@@ -301,8 +301,19 @@ fn evaluate_job(job: &ExecutionJob) -> Result<BTreeMap<String, BlockPayload>, St
         evaluator.set_max_tick_count(MAX_TICKS)?;
         evaluator.set_max_heap_size(MAX_HEAP_BYTES)?;
         evaluator.set_max_callstack_size(256)?;
-        let result = evaluator
+        evaluator
             .eval_module(ast, &globals)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        // Call `transform` directly so tracebacks start in the user's code
+        // rather than at a generated call site.
+        let transform = module
+            .get("transform")
+            .ok_or_else(|| anyhow::anyhow!("a Code block must define `def transform(inputs):`"))?;
+        let inputs = module
+            .get("inputs")
+            .ok_or_else(|| anyhow::anyhow!("the canvas prelude did not define `inputs`"))?;
+        let result = evaluator
+            .eval_function(transform, &[inputs], &[])
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         result
             .to_json()
@@ -355,16 +366,32 @@ fn build_program(job: &ExecutionJob) -> Result<String, String> {
         ));
     }
 
-    let mut program = String::from(
-        "def table(columns, rows):\n    return {\"columns\": columns, \"rows\": rows}\n\n",
-    );
+    if !defines_transform(&job.source) {
+        return Err("a Code block must define `def transform(inputs):`".into());
+    }
+
+    // The user's source comes first so evaluation errors report the same
+    // line numbers the user sees in the Code block. Function bodies resolve
+    // `table` when they are called, after the prelude below has run.
+    let mut program = job.source.trim_end().to_owned();
+    program.push_str("\n\n# --- canvas prelude ---\n");
+    program
+        .push_str("def table(columns, rows):\n    return {\"columns\": columns, \"rows\": rows}\n");
     program.push_str(&row_count_defs);
     program.push_str("inputs = struct(");
     program.push_str(&input_fields.join(", "));
-    program.push_str(")\n\n");
-    program.push_str(&job.source);
-    program.push_str("\n\ntransform(inputs)\n");
+    program.push_str(")\n");
     Ok(program)
+}
+
+fn defines_transform(source: &str) -> bool {
+    source.lines().any(|line| {
+        line.strip_prefix("def")
+            .map(str::trim_start)
+            .is_some_and(|rest| {
+                rest.starts_with("transform") && rest[9..].trim_start().starts_with('(')
+            })
+    })
 }
 
 fn starlark_list(values: Vec<String>) -> String {
@@ -566,6 +593,38 @@ mod tests {
                 vec![TableCell::Int(6), TableCell::Int(2)],
             ]
         );
+    }
+
+    fn job_with_source(source: &str) -> ExecutionJob {
+        let mut inputs = BTreeMap::new();
+        inputs.insert("orders".into(), simple_input());
+        ExecutionJob::new(source.into(), inputs, BTreeMap::new()).unwrap()
+    }
+
+    #[test]
+    fn evaluation_errors_report_the_users_line_numbers() {
+        let job = job_with_source(
+            "def transform(inputs):\n    total = 0\n    return table(columns=[\"x\"], rows=[[missing_name]])",
+        );
+        let error = evaluate_job(&job).unwrap_err();
+        assert!(error.contains("missing_name"), "{error}");
+        assert!(error.contains("transform.star:3:"), "{error}");
+    }
+
+    #[test]
+    fn runtime_errors_inside_transform_point_at_the_failing_line() {
+        let job = job_with_source(
+            "def transform(inputs):\n    rows = inputs.orders.rows\n    bad = rows[0][\"qty\"] + \"text\"\n    return table(columns=[], rows=[])",
+        );
+        let error = evaluate_job(&job).unwrap_err();
+        assert!(error.contains("transform.star:3:"), "{error}");
+    }
+
+    #[test]
+    fn source_without_transform_is_rejected_with_a_clear_message() {
+        let job = job_with_source("def transformer(inputs):\n    return None");
+        let error = evaluate_job(&job).unwrap_err();
+        assert!(error.contains("def transform(inputs)"), "{error}");
     }
 
     #[test]
