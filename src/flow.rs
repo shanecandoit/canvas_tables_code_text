@@ -1,15 +1,106 @@
-//! A scrollable dependency-ordered projection of the same Lua document.
+//! A scrollable dependency-ordered reading column of the same Lua document.
+//!
+//! Layout follows `spec.md` §6 "Flow layout": a centred column (at most
+//! `MAX_COLUMN` wide) with a status gutter on its left; dependencies are
+//! written as chips and connection lines appear only for the hovered cell.
 
 use std::collections::HashMap;
 
-use egui::{Color32, FontId, Key, Pos2, Rect, RichText, Stroke, Vec2};
+use egui::{Align, Color32, FontId, Key, Layout, Pos2, Rect, RichText, Stroke, Vec2};
 
-use crate::app::{CanvasBlock, Msg, RenderSnapshot};
-use crate::canvas::{render_block_content, render_code_footer, render_role_picker};
+use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunStatus, TableData, Tone};
+use crate::canvas::{
+    render_block_content, render_inputs_menu, render_role_picker, render_run_status,
+    render_snippets_menu,
+};
 use crate::cas::BlockKind;
 
-const GAP: f32 = 56.0;
-const GUTTER: f32 = 120.0;
+/// Reading column width at 100% UI scale.
+const MAX_COLUMN: f32 = 960.0;
+/// Space for the status marker (`✓`, `✗`, …) left of each cell.
+const STATUS_GUTTER: f32 = 26.0;
+/// Vertical gap between cells.
+const CELL_GAP: f32 = 20.0;
+/// Card horizontal inner margin.
+const CARD_MARGIN: f32 = 12.0;
+/// Rows shown in a table preview before **Show all**.
+const TABLE_PREVIEW_ROWS: usize = 5;
+/// Lines shown in a collapsed note before **more**.
+const NOTE_PREVIEW_LINES: usize = 6;
+
+const OK_COLOR: Color32 = Color32::from_rgb(110, 190, 140);
+const ERROR_COLOR: Color32 = Color32::from_rgb(235, 110, 100);
+const WARN_COLOR: Color32 = Color32::from_rgb(230, 180, 80);
+const BUSY_COLOR: Color32 = Color32::from_gray(210);
+const MUTED_COLOR: Color32 = Color32::from_gray(130);
+
+fn tone_color(tone: Tone) -> Color32 {
+    match tone {
+        Tone::Muted => MUTED_COLOR,
+        Tone::Busy => BUSY_COLOR,
+        Tone::Ok => OK_COLOR,
+        Tone::Warn => WARN_COLOR,
+        Tone::Error => ERROR_COLOR,
+    }
+}
+
+/// The coloured left edge that says what a cell is, without a word.
+fn role_color(block: &CanvasBlock) -> Color32 {
+    if block.edit_mode {
+        return Color32::from_rgb(120, 180, 255);
+    }
+    match (block.kind, &block.role) {
+        (BlockKind::Text, _) => Color32::from_gray(120),
+        (BlockKind::Code, _) => Color32::from_rgb(230, 180, 80),
+        (BlockKind::Table, crate::manifest::BlockRole::Have) => Color32::from_rgb(120, 160, 210),
+        (BlockKind::Table, crate::manifest::BlockRole::Want) => Color32::from_rgb(110, 190, 140),
+        (BlockKind::Table, crate::manifest::BlockRole::Derived) => Color32::from_rgb(170, 140, 210),
+        (BlockKind::Table, _) => Color32::from_gray(110),
+    }
+}
+
+/// What the status gutter shows for a cell: a symbol, its colour and a
+/// hover explanation. Empty text means no marker.
+fn status_marker(block: &CanvasBlock) -> (&'static str, Color32, String) {
+    match block.kind {
+        BlockKind::Text => ("", MUTED_COLOR, String::new()),
+        BlockKind::Code => match block.run.as_ref().map(|run| run.status) {
+            Some(RunStatus::Ok) => ("✓", OK_COLOR, "Run finished".to_owned()),
+            Some(RunStatus::Error) => (
+                "✗",
+                ERROR_COLOR,
+                "Run failed; click to see the error".to_owned(),
+            ),
+            Some(RunStatus::Running) => ("…", BUSY_COLOR, "Running".to_owned()),
+            Some(RunStatus::Stale) => ("·", WARN_COLOR, "Out of date; run again".to_owned()),
+            _ => ("·", MUTED_COLOR, "Not run yet".to_owned()),
+        },
+        BlockKind::Table => match &block.badge {
+            Some(badge) if badge.tone == Tone::Ok => ("✓", OK_COLOR, badge.text.clone()),
+            Some(badge) if badge.text.starts_with('✗') => ("✗", ERROR_COLOR, badge.text.clone()),
+            _ => ("", MUTED_COLOR, String::new()),
+        },
+    }
+}
+
+fn jump_id() -> egui::Id {
+    egui::Id::new("flow-jump")
+}
+
+fn expand_id(kind: &str, block: u64) -> egui::Id {
+    egui::Id::new((kind, block))
+}
+
+fn title_of(block: &CanvasBlock) -> String {
+    if let Some(title) = block.title.as_deref().filter(|title| !title.is_empty()) {
+        return title.to_owned();
+    }
+    match block.kind {
+        BlockKind::Text => "Text".to_owned(),
+        BlockKind::Code => "Code".to_owned(),
+        BlockKind::Table => "Table".to_owned(),
+    }
+}
 
 pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
@@ -18,8 +109,10 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
         .id_salt(("flow-scroll", model.flow_order.len()))
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
-            let gutter = (ui.available_width() * 0.2).clamp(36.0, GUTTER);
-            let width = (ui.available_width() - gutter * 2.0).clamp(160.0, 720.0);
+            let available = ui.available_width();
+            let column = (available - STATUS_GUTTER * 2.0).clamp(160.0, MAX_COLUMN);
+            let used = STATUS_GUTTER + column + 12.0;
+            let side = ((available - used) * 0.5).max(0.0);
             let mut cards = HashMap::new();
             let mut positions = HashMap::new();
             let blocks: HashMap<u64, &CanvasBlock> = model
@@ -28,155 +121,363 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                 .filter(|b| !b.hidden)
                 .map(|b| (b.id, b))
                 .collect();
-            ui.add_space(GAP * 0.5);
+            let jump = ui.ctx().data(|data| data.get_temp::<u64>(jump_id()));
+            ui.add_space(CELL_GAP * 0.5);
             for id in &model.flow_order {
                 let Some(block) = blocks.get(id).copied() else {
                     continue;
                 };
-                let index = positions.len();
-                positions.insert(*id, index);
-                let card_id = egui::Id::new(("flow-card", block.id));
+                positions.insert(*id, positions.len());
+                let card_id = egui::Id::new(("flow-cell", block.id));
                 let row = ui.allocate_ui_with_layout(
-                    egui::Vec2::new(width, 0.0),
-                    egui::Layout::top_down(egui::Align::Center),
+                    Vec2::new(available, 0.0),
+                    Layout::left_to_right(Align::Min),
                     |ui| {
-                        ui.set_min_width(width);
-                        egui::Frame::none()
-                            .fill(Color32::from_gray(38))
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if block.edit_mode {
-                                    Color32::from_rgb(120, 180, 255)
-                                } else {
-                                    Color32::from_gray(105)
-                                },
-                            ))
-                            .inner_margin(egui::Margin::same(10.0))
+                        ui.add_space(side);
+                        let (symbol, color, hint) = status_marker(block);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(STATUS_GUTTER, 24.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                if symbol.is_empty() {
+                                    return;
+                                }
+                                let marker = ui
+                                    .add(
+                                        egui::Button::new(RichText::new(symbol).color(color))
+                                            .frame(false),
+                                    )
+                                    .on_hover_text(hint);
+                                if marker.clicked() {
+                                    ui.ctx().data_mut(|data| {
+                                        data.insert_temp(jump_id(), block.id);
+                                    });
+                                }
+                            },
+                        );
+                        let card = egui::Frame::none()
+                            .fill(Color32::from_gray(34))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_gray(62)))
+                            .inner_margin(egui::Margin::symmetric(CARD_MARGIN, 10.0))
                             .show(ui, |ui| {
-                                ui.push_id(card_id, |ui| {
-                                    ui.set_min_width(width - 20.0);
-                                    ui.set_width(width - 20.0);
-                                    render_flow_card_header(ui, block, msgs);
-                                    ui.separator();
-                                    for line in &block.input_strip {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(line).monospace().small(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(line);
-                                    }
-                                    let content = if block.edit_mode {
-                                        block.draft.as_ref().unwrap_or(&block.content)
-                                    } else {
-                                        &block.content
-                                    };
-                                    let height = match block.kind {
-                                        BlockKind::Text => 90.0,
-                                        BlockKind::Code => 130.0,
-                                        BlockKind::Table => 120.0,
-                                    };
-                                    render_block_content(
-                                        ui,
-                                        block,
-                                        content,
-                                        block.edit_mode,
-                                        Vec2::new(width - 20.0, height),
-                                        msgs,
-                                    );
-                                    if block.kind == BlockKind::Code {
-                                        render_code_footer(ui, model, block, msgs);
-                                    }
-                                    if block.edit_mode {
-                                        ui.ctx().input(|input| {
-                                            if input.modifiers.ctrl && input.key_pressed(Key::Enter)
-                                            {
-                                                msgs.push(Msg::CommitEdit(block.id));
-                                                if input.modifiers.shift
-                                                    && block.kind == BlockKind::Code
-                                                {
-                                                    msgs.push(Msg::RunCode(block.id));
-                                                }
-                                            }
-                                            if input.key_pressed(Key::Escape) {
-                                                msgs.push(Msg::DiscardEdit(block.id));
-                                            }
+                                let inner = column - CARD_MARGIN * 2.0;
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(inner, 0.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.push_id(card_id, |ui| {
+                                            ui.set_min_width(inner);
+                                            ui.set_max_width(inner);
+                                            render_flow_cell(ui, model, block, inner, msgs);
                                         });
-                                    }
-                                });
+                                    },
+                                );
                             })
                             .response
-                            .rect
+                            .rect;
+                        // The role's coloured left edge.
+                        let edge = Rect::from_min_size(
+                            card.min + Vec2::new(0.0, 3.0),
+                            Vec2::new(3.0, (card.height() - 6.0).max(0.0)),
+                        );
+                        ui.painter().rect_filled(edge, 1.0, role_color(block));
+                        card
                     },
                 );
-                cards.insert(*id, row.response.rect);
-                ui.add_space(GAP);
+                let card_rect = row.inner;
+                cards.insert(*id, card_rect);
+                if jump == Some(block.id) {
+                    ui.scroll_to_rect(card_rect.expand2(Vec2::new(0.0, 48.0)), Some(Align::Center));
+                }
+                ui.add_space(CELL_GAP);
             }
-            draw_connections(ui, model, &cards, &positions);
+            if jump.is_some() {
+                ui.ctx().data_mut(|data| {
+                    data.remove::<u64>(jump_id());
+                });
+            }
+            let active = ui.ctx().pointer_hover_pos().and_then(|pointer| {
+                cards
+                    .iter()
+                    .find(|(_, rect)| rect.contains(pointer))
+                    .map(|(id, _)| *id)
+            });
+            if let Some(active) = active {
+                draw_connections(ui, model, &cards, &positions, active);
+            }
         });
 }
 
-fn render_flow_card_header(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &mut Vec<Msg>) {
-    let kind = match block.kind {
-        BlockKind::Text => "Text",
-        BlockKind::Code => "Code",
-        BlockKind::Table => "Table",
+fn chip(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::none()
+        .fill(Color32::from_gray(52))
+        .rounding(4.0)
+        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(Color32::from_gray(200)));
+        });
+}
+
+/// Dependencies as words: `reads: Orders` for each input, `→ Line totals`
+/// for each output.
+fn dependency_chips(ui: &mut egui::Ui, model: &RenderSnapshot, block: &CanvasBlock) {
+    let name = |id: u64| {
+        model
+            .blocks
+            .iter()
+            .find(|candidate| candidate.id == id)
+            .map(title_of)
+            .unwrap_or_else(|| format!("Table #{id}"))
     };
-    let heading = match block.title.as_deref().filter(|title| !title.is_empty()) {
-        Some(title) => format!("{title}  ·  {kind} #{}", block.id),
-        None => format!("{kind} #{}", block.id),
-    };
-    ui.horizontal(|ui| {
-        let picker_width = if block.role_choices.is_empty() {
-            0.0
-        } else {
-            64.0
-        };
-        ui.add_sized(
-            [(ui.available_width() - picker_width).max(40.0), 20.0],
-            egui::Label::new(RichText::new(heading).strong()).truncate(),
-        )
-        .on_hover_text(&block.label);
-        if !block.role_choices.is_empty() {
-            render_role_picker(ui, block, msgs);
+    let reads: Vec<u64> = model
+        .arrows
+        .iter()
+        .filter(|arrow| arrow.to == block.id)
+        .map(|arrow| arrow.from)
+        .collect();
+    let feeds: Vec<u64> = model
+        .arrows
+        .iter()
+        .filter(|arrow| arrow.from == block.id)
+        .map(|arrow| arrow.to)
+        .collect();
+    if reads.is_empty() && feeds.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for id in reads {
+            chip(ui, &format!("reads: {}", name(id)));
         }
-        if let Some(badge) = &block.badge {
-            ui.label(RichText::new(&badge.text).color(Color32::from_rgb(110, 190, 140)))
-                .on_hover_text(badge.hint.as_deref().unwrap_or(""));
+        for id in feeds {
+            chip(ui, &format!("→ {}", name(id)));
         }
     });
+    ui.add_space(4.0);
+}
+
+fn round_icon(ui: &mut egui::Ui, model: &RenderSnapshot, block: &CanvasBlock, msgs: &mut Vec<Msg>) {
+    ui.menu_button("…", |ui| {
+        match block.kind {
+            BlockKind::Code => {
+                ui.menu_button("Inputs", |ui| render_inputs_menu(ui, block, msgs))
+                    .response
+                    .on_hover_text(&block.inputs_hint);
+                ui.menu_button("Snippets", |ui| {
+                    render_snippets_menu(ui, model, block, msgs)
+                });
+            }
+            BlockKind::Table => {
+                render_role_picker(ui, block, msgs);
+            }
+            BlockKind::Text => {}
+        }
+        if block.edit_mode {
+            if ui.button("Commit").clicked() {
+                msgs.push(Msg::CommitEdit(block.id));
+                ui.close_menu();
+            }
+            if ui.button("Discard").clicked() {
+                msgs.push(Msg::DiscardEdit(block.id));
+                ui.close_menu();
+            }
+            if block.kind == BlockKind::Code && ui.button("Commit and run").clicked() {
+                msgs.push(Msg::CommitEdit(block.id));
+                msgs.push(Msg::RunCode(block.id));
+                ui.close_menu();
+            }
+        } else if ui.button("Edit").clicked() {
+            msgs.push(Msg::BeginEdit(block.id));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Delete…").clicked() {
+            msgs.push(Msg::RequestDelete(block.id));
+            ui.close_menu();
+        }
+    });
+}
+
+fn render_flow_cell(
+    ui: &mut egui::Ui,
+    model: &RenderSnapshot,
+    block: &CanvasBlock,
+    inner: f32,
+    msgs: &mut Vec<Msg>,
+) {
+    ui.horizontal(|ui| {
+        ui.add(egui::Label::new(RichText::new(title_of(block)).strong()).truncate());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            round_icon(ui, model, block, msgs);
+            if let Some(badge) = &block.badge {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&badge.text)
+                            .small()
+                            .color(tone_color(badge.tone)),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(badge.hint.as_deref().unwrap_or(&badge.text));
+            }
+        });
+    });
+    dependency_chips(ui, model, block);
+    let content = if block.edit_mode {
+        block.draft.as_ref().unwrap_or(&block.content)
+    } else {
+        &block.content
+    };
+    match (block.kind, content, block.edit_mode) {
+        (BlockKind::Text, BlockContent::Text(text), false) => {
+            render_note(ui, block, text);
+        }
+        (BlockKind::Text, _, true) => {
+            render_block_content(ui, block, content, true, Vec2::new(inner, 80.0), msgs);
+        }
+        (BlockKind::Table, BlockContent::Table(table), false) => {
+            let expanded = ui
+                .ctx()
+                .data(|data| data.get_temp::<bool>(expand_id("flow-table", block.id)))
+                .unwrap_or(false);
+            let total = table.rows.len();
+            let shown = if expanded || total <= TABLE_PREVIEW_ROWS {
+                table.rows.clone()
+            } else {
+                table.rows[..TABLE_PREVIEW_ROWS].to_vec()
+            };
+            let preview = BlockContent::Table(TableData {
+                columns: table.columns.clone(),
+                rows: shown.clone(),
+            });
+            let height = 22.0 * (shown.len() as f32 + 1.0) + 4.0;
+            render_block_content(ui, block, &preview, false, Vec2::new(inner, height), msgs);
+            if total > TABLE_PREVIEW_ROWS {
+                let label = if expanded {
+                    format!("Show first {TABLE_PREVIEW_ROWS} of {total} rows")
+                } else {
+                    format!("Show all {total} rows")
+                };
+                if ui.small_button(label).clicked() {
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(expand_id("flow-table", block.id), !expanded);
+                    });
+                }
+            }
+        }
+        (BlockKind::Table, _, true) => {
+            render_block_content(ui, block, content, true, Vec2::new(inner, 160.0), msgs);
+        }
+        _ => {
+            render_block_content(
+                ui,
+                block,
+                content,
+                block.edit_mode,
+                Vec2::new(inner, 130.0),
+                msgs,
+            );
+        }
+    }
+    if block.edit_mode {
+        ui.ctx().input(|input| {
+            if input.modifiers.ctrl && input.key_pressed(Key::Enter) {
+                msgs.push(Msg::CommitEdit(block.id));
+                if input.modifiers.shift && block.kind == BlockKind::Code {
+                    msgs.push(Msg::RunCode(block.id));
+                }
+            }
+            if input.key_pressed(Key::Escape) {
+                msgs.push(Msg::DiscardEdit(block.id));
+            }
+        });
+    }
+    // One primary action per cell, then the status.
     ui.horizontal(|ui| {
         if block.edit_mode {
             if ui
-                .small_button("Commit")
+                .add(egui::Button::new("Commit").small())
                 .on_hover_text("Save changes (Ctrl+Enter)")
                 .clicked()
             {
                 msgs.push(Msg::CommitEdit(block.id));
             }
             if ui
-                .small_button("Discard")
+                .add(egui::Button::new("Discard").small())
                 .on_hover_text("Discard changes (Esc)")
                 .clicked()
             {
                 msgs.push(Msg::DiscardEdit(block.id));
             }
+        } else if block.kind == BlockKind::Code {
+            let run = ui
+                .add_enabled(block.run_enabled, egui::Button::new("▶ Run").small())
+                .on_hover_text(&block.run_hint)
+                .on_disabled_hover_text(&block.run_hint);
+            if run.clicked() {
+                msgs.push(Msg::RunCode(block.id));
+            }
+            if let Some(run) = &block.run {
+                render_run_status(ui, run);
+            }
         } else if ui
-            .small_button("Edit")
+            .add(egui::Button::new("Edit").small())
             .on_hover_text("Edit this block")
             .clicked()
         {
             msgs.push(Msg::BeginEdit(block.id));
         }
-        if ui
-            .small_button("Delete…")
-            .on_hover_text("Delete this block and its connections")
-            .clicked()
-        {
-            msgs.push(Msg::RequestDelete(block.id));
-        }
     });
+    if block.kind == BlockKind::Code
+        && let Some(message) = block.run.as_ref().and_then(|run| run.message.as_ref())
+    {
+        egui::ScrollArea::both()
+            .id_salt(("run-error", block.id))
+            .max_height(76.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(message)
+                            .monospace()
+                            .size(11.0)
+                            .color(ERROR_COLOR),
+                    )
+                    .wrap(),
+                );
+            });
+    }
+}
+
+/// A note, left-aligned, shown in full or collapsed with **more** so a
+/// line is never cut in half.
+fn render_note(ui: &mut egui::Ui, block: &CanvasBlock, text: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    let id = expand_id("flow-note", block.id);
+    let expanded = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(false);
+    let long = lines.len() > NOTE_PREVIEW_LINES;
+    let shown = if long && !expanded {
+        lines[..NOTE_PREVIEW_LINES].join("\n") + " …"
+    } else {
+        text.to_owned()
+    };
+    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        ui.add(egui::Label::new(RichText::new(shown)).wrap());
+    });
+    if long {
+        let label = if expanded {
+            "less".to_owned()
+        } else {
+            "more".to_owned()
+        };
+        if ui.small_button(label).clicked() {
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(id, !expanded);
+            });
+        }
+    }
 }
 
 pub(crate) fn distance_to_segment(point: Pos2, a: Pos2, b: Pos2) -> f32 {
@@ -207,16 +508,22 @@ fn route_between(from: Rect, to: Rect, direct: bool, lane: usize, left_edge: f32
     ]
 }
 
-/// Adjacent cards connect through the gap. Long edges use lanes in the left
-/// gutter, keeping lines and labels clear of intervening cards.
+/// Show the hovered cell's connections only: lines leave its card into the
+/// gap above or below and run straight to the partner card, never through
+/// other cells. Every other cell's dependencies stay as chips.
 fn draw_connections(
     ui: &mut egui::Ui,
     model: &RenderSnapshot,
     cards: &HashMap<u64, Rect>,
     positions: &HashMap<u64, usize>,
+    active: u64,
 ) {
-    let mut routes = Vec::new();
+    let color = Color32::from_rgb(255, 218, 120);
+    let painter = ui.painter();
     for (index, arrow) in model.arrows.iter().enumerate() {
+        if arrow.from != active && arrow.to != active {
+            continue;
+        }
         let (Some(from), Some(to), Some(from_index), Some(to_index)) = (
             cards.get(&arrow.from),
             cards.get(&arrow.to),
@@ -227,43 +534,9 @@ fn draw_connections(
         };
         let direct = *to_index == *from_index + 1;
         let points = route_between(*from, *to, direct, index, ui.clip_rect().left());
-        routes.push((arrow, direct, points));
-    }
-    let hovered = ui
-        .ctx()
-        .pointer_hover_pos()
-        .filter(|p| ui.clip_rect().contains(*p))
-        .and_then(|pointer| {
-            routes
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (_, _, points))| {
-                    let distance = points
-                        .windows(2)
-                        .map(|p| distance_to_segment(pointer, p[0], p[1]))
-                        .fold(f32::INFINITY, f32::min);
-                    (distance < 7.0).then_some((i, distance))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(i, _)| i)
-        });
-    let painter = ui.painter();
-    for (index, (arrow, direct, points)) in routes.iter().enumerate() {
-        let active = hovered == Some(index);
-        let color = if active {
-            Color32::from_rgb(255, 218, 120)
-        } else if model
-            .blocks
-            .iter()
-            .any(|b| b.id == arrow.from && b.kind == BlockKind::Code)
-        {
-            Color32::from_rgb(110, 190, 140)
-        } else {
-            Color32::from_rgb(120, 160, 210)
-        };
         painter.add(egui::Shape::line(
             points.clone(),
-            Stroke::new(if active { 2.5_f32 } else { 1.5_f32 }, color),
+            Stroke::new(2.0_f32, color),
         ));
         let end = *points.last().unwrap();
         painter.add(egui::Shape::convex_polygon(
@@ -271,35 +544,19 @@ fn draw_connections(
             color,
             Stroke::NONE,
         ));
-        if *direct || active {
-            let pos = if *direct {
-                points[0] + Vec2::new(8.0, GAP * 0.5 - 8.0)
-            } else {
-                points[1] + Vec2::new(4.0, -14.0)
-            };
-            let galley =
-                painter.layout_no_wrap(arrow.binding.clone(), FontId::proportional(11.0), color);
-            let label = Rect::from_min_size(pos, galley.size() + Vec2::new(6.0, 2.0));
-            painter.rect_filled(label, 3.0, Color32::from_gray(27));
-            painter.galley(label.min + Vec2::new(3.0, 1.0), galley, color);
-        }
-        if active {
-            for id in [arrow.from, arrow.to] {
-                if let Some(rect) = cards.get(&id) {
-                    painter.rect_stroke(*rect, 3.0, Stroke::new(2.0_f32, color));
-                }
+        let mid = points[0] + (*points.last().unwrap() - points[0]) * 0.5;
+        let galley =
+            painter.layout_no_wrap(arrow.binding.clone(), FontId::proportional(11.0), color);
+        let label = Rect::from_min_size(
+            mid + Vec2::new(8.0, -7.0),
+            galley.size() + Vec2::new(6.0, 2.0),
+        );
+        painter.rect_filled(label, 3.0, Color32::from_gray(24));
+        painter.galley(label.min + Vec2::new(3.0, 1.0), galley, color);
+        for id in [arrow.from, arrow.to] {
+            if let Some(rect) = cards.get(&id) {
+                painter.rect_stroke(*rect, 3.0, Stroke::new(1.5_f32, color));
             }
-            egui::show_tooltip_at_pointer(
-                ui.ctx(),
-                ui.layer_id(),
-                egui::Id::new(("flow-edge", arrow.id)),
-                |ui| {
-                    ui.label(format!(
-                        "#{} → #{} · {}",
-                        arrow.from, arrow.to, arrow.binding
-                    ));
-                },
-            );
         }
     }
 }

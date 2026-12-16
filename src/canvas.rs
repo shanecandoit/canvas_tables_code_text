@@ -462,7 +462,7 @@ pub(crate) fn render_code_footer(
 }
 
 /// The status text Lua wrote, in its tone's color, cut to fit the row.
-fn render_run_status(ui: &mut egui::Ui, run: &RunState) {
+pub(crate) fn render_run_status(ui: &mut egui::Ui, run: &RunState) {
     if run.tone == Tone::Busy {
         ui.spinner();
     }
@@ -509,7 +509,7 @@ pub(crate) fn render_role_picker(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &
 
 /// Tick tables to feed them to the Code block as `inputs.<binding>`. Lua
 /// lists the choices and says which are connected or unavailable.
-fn render_inputs_menu(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &mut Vec<Msg>) {
+pub(crate) fn render_inputs_menu(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &mut Vec<Msg>) {
     if block.input_choices.is_empty() {
         ui.label("Add a Table block to use as an input.");
         return;
@@ -530,7 +530,7 @@ fn render_inputs_menu(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &mut Vec<Msg
 }
 
 /// Starter programs; Lua writes the chosen one into the draft.
-fn render_snippets_menu(
+pub(crate) fn render_snippets_menu(
     ui: &mut egui::Ui,
     model: &RenderSnapshot,
     block: &CanvasBlock,

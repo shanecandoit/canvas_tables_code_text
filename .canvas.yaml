@@ -1,8 +1,8 @@
 version: 1
 title: Untitled
 viewport:
-  pan_x: 231
-  pan_y: -3742
+  pan_x: 274
+  pan_y: -2193
   zoom: 1.0
 blocks:
 - id: 1
@@ -196,3 +196,7 @@ arrows:
   from_uuid: 01a27ca6-88bd-700c-9480-6e73c4ccb91f
   to_uuid: 01a27ca6-8976-7062-b771-85b4705f053d
   binding: small
+ui_scale: 1.0
+window:
+  width: 1280
+  height: 800
