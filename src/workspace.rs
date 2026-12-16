@@ -38,9 +38,13 @@ impl ManifestWriter {
             .name("manifest-writer".into())
             .spawn(move || {
                 while let Ok(mut manifest) = receiver.recv() {
-                    while let Ok(newer) = receiver.recv_timeout(SAVE_DELAY) {
-                        manifest = newer;
-                    }
+                    let closed = loop {
+                        match receiver.recv_timeout(SAVE_DELAY) {
+                            Ok(newer) => manifest = newer,
+                            Err(mpsc::RecvTimeoutError::Timeout) => break false,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break true,
+                        }
+                    };
                     store.flush();
                     let result = manifest
                         .blocks
@@ -51,6 +55,9 @@ impl ManifestWriter {
                         && let Ok(mut errors) = thread_errors.lock()
                     {
                         errors.push(format!("could not save canvas: {error}"));
+                    }
+                    if closed {
+                        break;
                     }
                 }
             })
@@ -218,6 +225,9 @@ impl Workspace {
                     | Msg::LoadExample
                     | Msg::UndoDelete
                     | Msg::SetRole { .. }
+                    | Msg::NewExample
+                    | Msg::MakeExample { .. }
+                    | Msg::DeleteExample { .. }
             )
         }) {
             self.save_manifest()?;
@@ -728,7 +738,9 @@ mod tests {
     /// folder is removed.
     struct Harness {
         workspace: Workspace,
-        folder: TempWorkspace,
+        /// `None` once released, so a test can keep the folder alive and
+        /// reopen the workspace from it after dropping the harness.
+        folder: Option<TempWorkspace>,
     }
 
     impl Harness {
@@ -739,7 +751,19 @@ mod tests {
         fn open(start: Start) -> Self {
             let folder = TempWorkspace::new();
             let workspace = Workspace::open(folder.path(), start).unwrap();
-            Self { workspace, folder }
+            Self {
+                workspace,
+                folder: Some(folder),
+            }
+        }
+
+        fn folder(&self) -> &TempWorkspace {
+            self.folder.as_ref().expect("folder was released")
+        }
+
+        /// Give the folder back to the caller so it outlives the harness.
+        fn release_folder(&mut self) -> TempWorkspace {
+            self.folder.take().expect("folder was released")
         }
 
         fn apply(&mut self, messages: Vec<Msg>) {
@@ -855,7 +879,7 @@ mod tests {
             let object = harness.object(block.head_sha256.as_deref().unwrap());
             assert_eq!(object.parent_sha256, None);
         }
-        assert_eq!(harness.folder.object_count(), 10);
+        assert_eq!(harness.folder().object_count(), 10);
     }
 
     #[test]
@@ -874,7 +898,7 @@ mod tests {
         ]);
         harness.workspace.flush();
         assert_eq!(harness.block(1).head_sha256.unwrap(), before);
-        assert_eq!(harness.folder.object_count(), 1);
+        assert_eq!(harness.folder().object_count(), 1);
 
         harness.commit(1, BlockContent::Text("kept".into()));
         let after = harness.block(1).head_sha256.unwrap();
@@ -887,7 +911,7 @@ mod tests {
             .read(&after.parse().unwrap())
             .unwrap();
         assert_eq!(object.parent_sha256.unwrap().as_hex(), before);
-        assert_eq!(harness.folder.object_count(), 2);
+        assert_eq!(harness.folder().object_count(), 2);
     }
 
     #[test]
@@ -1299,6 +1323,186 @@ mod tests {
                 *pos
             );
         }
+    }
+
+    /// End-to-end have/want loop driven by the role picker: a plain input
+    /// table becomes a want, a run verifies it, re-roling removes the badge,
+    /// invalid roles are refused, and the role survives reopening.
+    #[test]
+    fn the_role_picker_turns_a_table_into_a_want_and_a_run_verifies_it() {
+        let mut harness = Harness::new();
+        let orders = harness.orders();
+        let want = harness.add_table(&["sku", "total"], &[&["A-100", "50.0"], &["B-205", "60.0"]]);
+
+        // Lua offers the four pickable roles with explanations, marks the
+        // current one, and never offers `derived`.
+        let choices = harness.block(want).role_choices;
+        assert_eq!(
+            choices.iter().map(|c| c.role.as_str()).collect::<Vec<_>>(),
+            ["have", "want", "input", "note"]
+        );
+        assert!(choices.iter().all(|c| !c.hint.is_empty()));
+        assert!(choices.iter().find(|c| c.role == "input").unwrap().checked);
+
+        harness.apply(vec![Msg::SetRole {
+            id: want,
+            role: "want".into(),
+        }]);
+        assert_eq!(harness.block(want).role, BlockRole::Want);
+        assert_eq!(harness.block(want).badge.unwrap().text, "no match yet");
+
+        let code = harness.add_code(&line_totals(orders));
+        harness.connect(code, orders);
+        harness.run(code);
+        let derived = harness.outputs(code)[0].1;
+        assert_eq!(harness.block(derived).badge.unwrap().text, "✓ VERIFIED");
+        assert_eq!(harness.block(want).badge.unwrap().text, "✓ VERIFIED");
+
+        // Runs set derived; the picker cannot, and code keeps its role.
+        harness.apply(vec![Msg::SetRole {
+            id: want,
+            role: "derived".into(),
+        }]);
+        assert_eq!(harness.block(want).role, BlockRole::Want);
+        harness.apply(vec![Msg::SetRole {
+            id: code,
+            role: "want".into(),
+        }]);
+        assert_eq!(harness.block(code).role, BlockRole::Transform);
+
+        // Re-roling drops the badge; setting want again restores it.
+        harness.apply(vec![Msg::SetRole {
+            id: want,
+            role: "input".into(),
+        }]);
+        assert!(harness.block(want).badge.is_none());
+        harness.apply(vec![Msg::SetRole {
+            id: want,
+            role: "want".into(),
+        }]);
+        assert_eq!(harness.block(want).badge.unwrap().text, "✓ VERIFIED");
+
+        let folder = harness.release_folder();
+        drop(harness);
+        let restored = Workspace::open(folder.path(), Start::Blank).unwrap();
+        let snapshot = restored.snapshot().unwrap();
+        let restored_want = snapshot.blocks.iter().find(|b| b.id == want).unwrap();
+        assert_eq!(restored_want.role, BlockRole::Want);
+        assert_eq!(restored_want.badge.as_ref().unwrap().text, "✓ VERIFIED");
+    }
+
+    /// End-to-end Examples: "New example" makes a frame with a have table,
+    /// a want table and a note in two lanes; the frame is stored in the
+    /// manifest with member UUIDs, survives reopening, and deleting it
+    /// keeps its tables. "Make example" wraps loose tables and never code.
+    #[test]
+    fn example_frames_group_tables_and_survive_reopening() {
+        let mut harness = Harness::new();
+        let orders = harness.orders();
+        let code = harness.add_code(&line_totals(orders));
+
+        harness.apply(vec![Msg::NewExample]);
+        let snapshot = harness.snapshot();
+        assert_eq!(snapshot.examples.len(), 1);
+        let example = snapshot.examples[0].clone();
+        assert_eq!(example.members.len(), 3);
+        assert_eq!(example.compare, "exact");
+        assert_eq!(example.hints, Vec::<String>::new());
+        assert!(example.label.starts_with("Example · "));
+        assert!(example.width > 0.0 && example.height > 0.0);
+
+        // One note, one have table and one want table, all members.
+        let members: Vec<_> = example
+            .members
+            .iter()
+            .map(|id| snapshot.blocks.iter().find(|b| b.id == *id).unwrap())
+            .collect();
+        let roles: Vec<_> = members
+            .iter()
+            .map(|block| (block.kind, block.role.clone()))
+            .collect();
+        assert!(roles.contains(&(BlockKind::Text, BlockRole::Note)));
+        assert!(roles.contains(&(BlockKind::Table, BlockRole::Have)));
+        assert!(roles.contains(&(BlockKind::Table, BlockRole::Want)));
+        assert_eq!(roles.len(), 3);
+
+        // The frame wraps its members; the new tables sit inside the frame.
+        for member in &members {
+            assert!(member.pos.x >= example.x && member.pos.y >= example.y);
+            assert!(member.pos.x + member.size.x <= example.x + example.width);
+            assert!(member.pos.y + member.size.y <= example.y + example.height);
+        }
+
+        // A frame with only one lane says what it is missing.
+        harness.apply(vec![Msg::MakeExample {
+            member_ids: vec![orders, code],
+        }]);
+        let snapshot = harness.snapshot();
+        assert_eq!(snapshot.examples.len(), 2);
+        let made = snapshot.examples[1].clone();
+        assert_eq!(made.members, vec![orders]);
+        assert_eq!(
+            snapshot
+                .blocks
+                .iter()
+                .find(|b| b.id == orders)
+                .unwrap()
+                .role,
+            BlockRole::Have
+        );
+        assert_eq!(made.hints, vec!["Add a want table".to_owned()]);
+
+        // Delete the frame: the blocks stay.
+        let frame_id = example.id.clone();
+        harness.apply(vec![Msg::DeleteExample {
+            example_id: frame_id,
+        }]);
+        let snapshot = harness.snapshot();
+        assert_eq!(snapshot.examples.len(), 1);
+        assert_eq!(snapshot.blocks.len(), 5);
+
+        // The remaining frame is in the manifest and survives reopening.
+        let folder = harness.release_folder();
+        let manifest_path = folder.path().join(".canvas.yaml");
+        let deadline = std::time::Instant::now() + WAIT;
+        let manifest = loop {
+            if let Ok(manifest) = CanvasManifest::load(&manifest_path)
+                && manifest.examples.len() == 1
+            {
+                break manifest;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "canvas with example was not saved"
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(manifest.examples.len(), 1);
+        assert_eq!(manifest.examples[0].id, made.id);
+        assert_eq!(manifest.examples[0].members.len(), 1);
+        let member_uuid = manifest
+            .blocks
+            .iter()
+            .find(|b| b.id == Some(orders))
+            .unwrap()
+            .uuid;
+        assert_eq!(manifest.examples[0].members[0], member_uuid);
+        drop(harness);
+
+        let restored = Workspace::open(folder.path(), Start::Blank).unwrap();
+        let snapshot = restored.snapshot().unwrap();
+        assert_eq!(snapshot.examples.len(), 1);
+        assert_eq!(snapshot.examples[0].id, made.id);
+        assert_eq!(snapshot.examples[0].members, vec![orders]);
+        assert_eq!(
+            snapshot
+                .blocks
+                .iter()
+                .find(|b| b.id == orders)
+                .unwrap()
+                .role,
+            BlockRole::Have
+        );
     }
 
     /// Every starter runs as inserted, on number-and-text tables and on

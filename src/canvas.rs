@@ -134,6 +134,9 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
 
     let painter = ui.painter_at(rect);
     draw_grid_and_origin(&painter, &rect, &camera);
+    // Example frames sit behind every block and arrow; the painter does the
+    // body and the title bar gets an Area so its delete button can click.
+    draw_example_frames(ui, &painter, rect, &camera, model, msgs);
     // Arrows go on the canvas layer, under the block windows.
     draw_arrows(&painter, rect, &camera, model);
 
@@ -723,6 +726,97 @@ fn aligned_cell(ui: &mut egui::Ui, text: RichText, right: bool) {
 
 /// Route vertically stacked blocks through the gap between them. Edges that
 /// skip over a block use a lane outside the stack, so they stay visible.
+/// Example frames: a title bar and two lanes (Have | Want) drawn behind
+/// their member blocks. Membership and the title text come from Lua; this
+/// only draws the frame and a delete button on its title bar.
+fn draw_example_frames(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    viewport: Rect,
+    camera: &Camera,
+    model: &RenderSnapshot,
+    msgs: &mut Vec<Msg>,
+) {
+    const TITLE_HEIGHT: f32 = 26.0;
+    let lane_names = ["Have", "Want"];
+    for example in &model.examples {
+        let pos = camera.world_to_screen(viewport.min, Pos2::new(example.x, example.y));
+        let size = Vec2::new(example.width, example.height) * camera.zoom;
+        let frame = Rect::from_min_size(pos, size);
+        if !frame.intersects(viewport) {
+            continue;
+        }
+        let title_height = TITLE_HEIGHT * camera.zoom;
+        painter.rect_filled(frame, 4.0, Color32::from_rgba_unmultiplied(70, 90, 120, 40));
+        painter.rect_stroke(
+            frame,
+            4.0,
+            Stroke::new(1.5_f32, Color32::from_rgb(120, 150, 190)),
+        );
+        // Two lanes split the body: have tables on the left, want on the right.
+        let half = frame.width() / 2.0;
+        for (index, name) in lane_names.iter().enumerate() {
+            let lane = Rect::from_min_size(
+                Pos2::new(
+                    frame.left() + half * index as f32,
+                    frame.top() + title_height,
+                ),
+                Vec2::new(half, frame.height() - title_height),
+            );
+            if index == 0 {
+                painter.vline(
+                    frame.left() + half,
+                    frame.top() + title_height..=frame.bottom(),
+                    Stroke::new(1.0_f32, Color32::from_rgb(90, 110, 140)),
+                );
+            }
+            painter.text(
+                lane.min + Vec2::new(8.0 * camera.zoom, 4.0 * camera.zoom),
+                Align2::LEFT_TOP,
+                name,
+                FontId::proportional(11.0 * camera.zoom),
+                Color32::from_rgb(150, 175, 205),
+            );
+        }
+        painter.text(
+            frame.min + Vec2::new(10.0 * camera.zoom, 4.0 * camera.zoom),
+            Align2::LEFT_TOP,
+            &example.label,
+            FontId::proportional(13.0 * camera.zoom),
+            Color32::from_rgb(210, 220, 235),
+        );
+        if camera.zoom < 0.5 {
+            continue;
+        }
+        let hint = if example.hints.is_empty() {
+            "Example frame. Its tables keep their roles when moved out.".to_owned()
+        } else {
+            example.hints.join(" · ")
+        };
+        egui::Area::new(egui::Id::new(("example-header", example.id.as_str())))
+            .fixed_pos(frame.min + Vec2::new(0.0, 0.0))
+            .constrain(false)
+            .order(egui::Order::Background)
+            .show(ui.ctx(), |ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(frame.width(), title_height),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let delete = ui
+                            .small_button("Delete frame…")
+                            .on_hover_text(&hint)
+                            .on_hover_text("Delete this frame; its tables are kept");
+                        if delete.clicked() {
+                            msgs.push(Msg::DeleteExample {
+                                example_id: example.id.clone(),
+                            });
+                        }
+                    },
+                );
+            });
+    }
+}
+
 fn draw_arrows(painter: &egui::Painter, viewport: Rect, camera: &Camera, model: &RenderSnapshot) {
     let screen_rect = |block: &CanvasBlock| {
         Rect::from_min_size(

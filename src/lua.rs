@@ -316,6 +316,19 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("id", *id)?;
             table.set("role", role.as_str())?;
         }
+        Msg::NewExample => table.set("type", "new_example")?,
+        Msg::MakeExample { member_ids } => {
+            table.set("type", "make_example")?;
+            let ids = lua.create_table()?;
+            for (index, id) in member_ids.iter().enumerate() {
+                ids.set(index + 1, *id)?;
+            }
+            table.set("member_ids", ids)?;
+        }
+        Msg::DeleteExample { example_id } => {
+            table.set("type", "delete_example")?;
+            table.set("example_id", example_id.as_str())?;
+        }
         Msg::FitAll { width, height } => {
             table.set("type", "fit_all")?;
             table.set("width", *width)?;
@@ -513,12 +526,13 @@ fn content_value(lua: &Lua, content: &BlockContent) -> LuaResult<Table> {
 /// Lua source is stored separately and embedded into the binary at compile time.
 const LUA_APP_SCRIPT: &str = include_str!("../lua/app.lua");
 /// Modules `app.lua` loads with `require`.
-const LUA_MODULES: [(&str, &str); 5] = [
+const LUA_MODULES: [(&str, &str); 6] = [
     ("example", include_str!("../lua/example.lua")),
     ("demo", include_str!("../lua/demo.lua")),
     ("snippets", include_str!("../lua/snippets.lua")),
     ("blocks", include_str!("../lua/blocks.lua")),
     ("dataflow", include_str!("../lua/dataflow.lua")),
+    ("examples", include_str!("../lua/examples.lua")),
 ];
 
 /// Lua's handle on the object store.

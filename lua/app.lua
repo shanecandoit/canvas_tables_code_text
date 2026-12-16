@@ -53,6 +53,7 @@ local make_blocks = require("blocks")
 local make_dataflow = require("dataflow")
 local find_block, commit_content, new_block, add_block, align_blocks, begin_edit
 local reaches, connect_input, mark_downstream_stale, toggle_input, run_code, run_finished, delete_block, undo_delete, take_runs
+local examples
 
 local function plural(count, word)
     if count == 1 then
@@ -285,6 +286,9 @@ local function refresh_view()
         return left.id < right.id
     end)
     refresh_badges(tables)
+    if examples then
+        examples.refresh()
+    end
     for _, block in ipairs(document.blocks) do
         block.label = block_label(block)
         if block.kind == "code" then
@@ -424,6 +428,8 @@ function initialize(options)
         window = { width = WINDOW_DEFAULT.width, height = WINDOW_DEFAULT.height },
         flow_mode = false,
         deleted_history = {},
+        examples = {},
+        next_example_id = 1,
     }
     local blocks = make_blocks(document, set_run)
     find_block, commit_content, new_block = blocks.find_block, blocks.commit_content, blocks.new_block
@@ -432,6 +438,7 @@ function initialize(options)
     reaches, connect_input, mark_downstream_stale = flow.reaches, flow.connect_input, flow.mark_downstream_stale
     toggle_input, run_code, run_finished = flow.toggle_input, flow.run_code, flow.run_finished
     delete_block, undo_delete, take_runs = flow.delete_block, flow.undo_delete, flow.take_run_requests
+    examples = require("examples")(document, blocks)
     if options.example then
         build_example()
     end
@@ -449,6 +456,12 @@ local function update_one(message)
         new_block("table", "input", message.x, message.y, message.content, { title = message.title })
     elseif kind == "align_blocks" then
         align_blocks()
+    elseif kind == "new_example" then
+        examples.create_new()
+    elseif kind == "make_example" then
+        examples.make_from_ids(message.member_ids)
+    elseif kind == "delete_example" then
+        examples.remove(message.example_id)
     elseif kind == "set_flow_mode" then
         document.flow_mode = message.enabled
     elseif kind == "set_role" then
@@ -672,6 +685,7 @@ function workspace_manifest()
             to_uuid = uuids[arrow.to], binding = arrow.binding,
         })
     end
+    result.examples = examples and examples.export() or {}
     return result
 end
 
@@ -708,6 +722,9 @@ function restore_workspace(saved)
         document.next_arrow_id = math.max(document.next_arrow_id, id + 1)
         table.insert(document.arrows, { id = id, from = ids[entry.from_uuid],
             to = ids[entry.to_uuid], binding = entry.binding })
+    end
+    if examples then
+        examples.restore(saved.examples, ids)
     end
     refresh_view()
 end

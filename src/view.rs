@@ -98,6 +98,14 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
             msgs.push(Msg::RequestExample);
             ui.close_menu();
         }
+        if ui
+            .button("New example")
+            .on_hover_text("Add an Example frame with a have table, a want table and a note")
+            .clicked()
+        {
+            msgs.push(Msg::NewExample);
+            ui.close_menu();
+        }
         if ui.button("Screenshot").clicked() {
             msgs.push(Msg::TakeScreenshot);
             ui.close_menu();
@@ -111,6 +119,28 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
     }
     if ui.button("+ Table").clicked() {
         msgs.push(Msg::AddBlock(BlockKind::Table));
+    }
+    let loose_tables: Vec<u64> = model
+        .blocks
+        .iter()
+        .filter(|block| {
+            block.kind == BlockKind::Table
+                && !model
+                    .examples
+                    .iter()
+                    .any(|example| example.members.contains(&block.id))
+        })
+        .map(|block| block.id)
+        .collect();
+    if ui
+        .add_enabled(!loose_tables.is_empty(), egui::Button::new("Make example"))
+        .on_hover_text("Wrap every table not yet in an example in a new Example frame")
+        .on_disabled_hover_text("Every table is already in an example. Use + Table to add one.")
+        .clicked()
+    {
+        msgs.push(Msg::MakeExample {
+            member_ids: loose_tables,
+        });
     }
     if model.can_undo_delete
         && ui

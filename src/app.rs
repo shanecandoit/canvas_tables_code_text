@@ -193,6 +193,31 @@ pub struct RenderSnapshot {
     pub flow_mode: bool,
     pub flow_order: Vec<u64>,
     pub can_undo_delete: bool,
+    /// Example frames drawn behind their member blocks.
+    pub examples: Vec<ExampleFrame>,
+}
+
+/// One Example frame in the render snapshot. `members` are block ids;
+/// membership is stored, not derived from position.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExampleFrame {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub members: Vec<u64>,
+    #[serde(default)]
+    pub compare: String,
+    /// Header text Lua wrote, such as `Example · Refunds`.
+    #[serde(default)]
+    pub label: String,
+    /// What the frame is missing, in Lua's words.
+    #[serde(default)]
+    pub hints: Vec<String>,
 }
 
 /// Serde-safe document state owned by Lua. Screen geometry stays in Rust;
@@ -217,6 +242,8 @@ pub(crate) struct LuaDocument {
     pub flow_order: Vec<u64>,
     #[serde(default)]
     pub can_undo_delete: bool,
+    #[serde(default)]
+    pub examples: Vec<ExampleFrame>,
 }
 
 fn default_ui_scale() -> f32 {
@@ -285,6 +312,16 @@ pub enum Msg {
     SetRole {
         id: u64,
         role: String,
+    },
+    /// Add an Example frame with one empty have table, want table and note.
+    NewExample,
+    /// Wrap the given blocks (tables and notes) in a new Example frame.
+    MakeExample {
+        member_ids: Vec<u64>,
+    },
+    /// Remove an Example frame; its member blocks are kept.
+    DeleteExample {
+        example_id: String,
     },
     FitAll {
         width: f32,
@@ -368,6 +405,9 @@ impl Msg {
             Self::AlignBlocks => "align_blocks",
             Self::SetFlowMode(_) => "set_flow_mode",
             Self::SetRole { .. } => "set_role",
+            Self::NewExample => "new_example",
+            Self::MakeExample { .. } => "make_example",
+            Self::DeleteExample { .. } => "delete_example",
             Self::FitAll { .. } => "fit_all",
             Self::ActualSize { .. } => "actual_size",
             Self::FocusBlock { .. } => "focus_block",
@@ -473,6 +513,7 @@ impl RenderSnapshot {
             flow_mode: document.flow_mode,
             flow_order: document.flow_order,
             can_undo_delete: document.can_undo_delete,
+            examples: document.examples,
         }
     }
 }

@@ -28,6 +28,49 @@ pub struct CanvasManifest {
     /// Lua decides valid values and the bounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowSize>,
+    /// Example frames: one scenario's have tables, want tables and notes.
+    /// List order is the order they were added. Older files have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<ExampleEntry>,
+}
+
+/// An Example frame on the canvas. It holds data, not code: the members
+/// are ordinary blocks, and deleting the frame keeps them unless asked
+/// otherwise. `members` stores membership explicitly, never computed from
+/// geometry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExampleEntry {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub members: Vec<uuid::Uuid>,
+    /// How the want is compared with the actual result. `exact` today.
+    #[serde(default = "exact_compare")]
+    pub compare: String,
+}
+
+fn exact_compare() -> String {
+    "exact".to_owned()
+}
+
+impl ExampleEntry {
+    pub fn new(id: String, title: String, x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            id,
+            title,
+            x,
+            y,
+            width,
+            height,
+            members: Vec::new(),
+            compare: exact_compare(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,6 +146,7 @@ impl CanvasManifest {
             arrows: Vec::new(),
             ui_scale: default_ui_scale(),
             window: None,
+            examples: Vec::new(),
         }
     }
 
@@ -187,6 +231,42 @@ impl CanvasManifest {
                 return Err(invalid(format!("invalid arrow {}", arrow.id)));
             }
         }
+        let mut example_ids = HashSet::new();
+        for example in &self.examples {
+            if example.id.trim().is_empty() || !example_ids.insert(example.id.clone()) {
+                return Err(invalid(format!(
+                    "invalid or duplicate example id '{}'",
+                    example.id
+                )));
+            }
+            if !example.x.is_finite()
+                || !example.y.is_finite()
+                || !example.width.is_finite()
+                || !example.height.is_finite()
+                || example.width <= 0.0
+                || example.height <= 0.0
+            {
+                return Err(invalid(format!(
+                    "invalid geometry for example '{}'",
+                    example.id
+                )));
+            }
+            let mut members = HashSet::new();
+            for member in &example.members {
+                if !uuids.contains(member) {
+                    return Err(invalid(format!(
+                        "example '{}' refers to unknown block {member}",
+                        example.id
+                    )));
+                }
+                if !members.insert(member) {
+                    return Err(invalid(format!(
+                        "example '{}' lists block {member} twice",
+                        example.id
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -211,6 +291,19 @@ impl CanvasManifest {
             }
             for key in ["width", "height"] {
                 round_field(block, key, true)?;
+            }
+        }
+        if let Some(examples) = document
+            .get_mut("examples")
+            .and_then(serde_yaml::Value::as_sequence_mut)
+        {
+            for example in examples {
+                for key in ["x", "y"] {
+                    round_field(example, key, false)?;
+                }
+                for key in ["width", "height"] {
+                    round_field(example, key, true)?;
+                }
             }
         }
         let yaml = serde_yaml::to_string(&document)
@@ -308,6 +401,94 @@ mod tests {
         let loaded = CanvasManifest::load(&path).unwrap();
         assert_eq!(loaded.ui_scale, 1.0);
         assert_eq!(loaded.window, None);
+    }
+
+    #[test]
+    fn examples_round_trip_and_invalid_members_are_rejected() {
+        let folder = TempWorkspace::new();
+        let path = folder.path().join(".canvas.yaml");
+        let mut manifest = CanvasManifest::new("Test".into());
+        let member = uuid::Uuid::now_v7();
+        manifest.blocks.push(BlockEntry {
+            id: Some(1),
+            uuid: member,
+            kind: BlockKind::Table,
+            role: BlockRole::Have,
+            title: "Orders".into(),
+            head_sha256: "b".repeat(64).parse().unwrap(),
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+            hidden: false,
+        });
+        let mut example = ExampleEntry::new(
+            "example-1".into(),
+            "Refunds".into(),
+            10.4,
+            20.5,
+            800.0,
+            300.6,
+        );
+        example.members.push(member);
+        manifest.examples.push(example);
+        manifest.save(&path).unwrap();
+        let yaml = std::fs::read_to_string(&path).unwrap();
+        for line in [
+            "examples:",
+            "- id: example-1",
+            "title: Refunds",
+            "x: 10",
+            "y: 21",
+            "width: 800",
+            "height: 301",
+            "compare: exact",
+        ] {
+            assert!(yaml.lines().any(|actual| actual.trim() == line), "{yaml}");
+        }
+        let loaded = CanvasManifest::load(&path).unwrap();
+        assert_eq!(loaded.examples.len(), 1);
+        assert_eq!(loaded.examples[0].members, vec![member]);
+        assert_eq!(loaded.examples[0].compare, "exact");
+
+        // A member that is not a block fails to load.
+        let mut broken = loaded.clone();
+        broken.examples[0].members.push(uuid::Uuid::now_v7());
+        broken.save(&path).unwrap();
+        let error = CanvasManifest::load(&path).unwrap_err();
+        assert!(error.to_string().contains("unknown block"), "{error}");
+
+        // Duplicate example ids and a repeated member are rejected too.
+        let mut duplicate = loaded.clone();
+        duplicate.examples.push(ExampleEntry::new(
+            "example-1".into(),
+            "Copy".into(),
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+        ));
+        duplicate.save(&path).unwrap();
+        let error = CanvasManifest::load(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("duplicate example id"),
+            "{error}"
+        );
+        let mut twice = loaded.clone();
+        twice.examples[0].members.push(member);
+        twice.save(&path).unwrap();
+        let error = CanvasManifest::load(&path).unwrap_err();
+        assert!(error.to_string().contains("twice"), "{error}");
+
+        // Older files without `examples` still load.
+        let older = yaml
+            .lines()
+            .take_while(|line| !line.starts_with("examples:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, older).unwrap();
+        let loaded = CanvasManifest::load(&path).unwrap();
+        assert!(loaded.examples.is_empty());
     }
 
     #[test]
