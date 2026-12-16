@@ -234,11 +234,28 @@ pub struct BridgeView {
     #[serde(default)]
     pub goal: Option<Badge>,
     #[serde(default)]
+    pub diff_available: bool,
+    #[serde(default)]
+    pub diff_action: String,
+    #[serde(default)]
+    pub diff_view: Option<BridgeDiffView>,
+    #[serde(default)]
     pub paired_label: String,
     #[serde(default)]
     pub suggestions: Vec<BridgeSuggestion>,
     #[serde(default = "default_true")]
     pub auto_run: bool,
+}
+
+/// The currently selected difference, with its explanation supplied by Lua.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BridgeDiffView {
+    pub position: String,
+    pub description: String,
+    pub expected: String,
+    pub actual: String,
+    pub explanation: String,
+    pub has_multiple: bool,
 }
 
 fn default_true() -> bool {
@@ -454,6 +471,10 @@ pub enum Msg {
         bridge_id: String,
         enabled: bool,
     },
+    SetBridgeDiff {
+        bridge_id: String,
+        action: String,
+    },
     /// Remove an Example frame; its member blocks are kept.
     DeleteExample {
         example_id: String,
@@ -552,6 +573,7 @@ impl Msg {
             Self::BridgeSuggestion { .. } => "bridge_suggestion",
             Self::BridgeForm { .. } => "bridge_form",
             Self::SetBridgeAutoRun { .. } => "set_bridge_auto_run",
+            Self::SetBridgeDiff { .. } => "set_bridge_diff",
             Self::DeleteExample { .. } => "delete_example",
             Self::FitAll { .. } => "fit_all",
             Self::ActualSize { .. } => "actual_size",

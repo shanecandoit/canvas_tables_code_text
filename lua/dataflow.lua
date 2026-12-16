@@ -104,12 +104,27 @@ return function(document, blocks, set_run, plural)
 
     -- Runs -----------------------------------------------------------------
 
+    -- Remember exactly what a worker reads. A completion for older inputs or
+    -- source must never replace the current result or turn the goal green.
+    local function run_signature(code)
+        local inputs = {}
+        for _, arrow in ipairs(document.arrows) do
+            if arrow.to == code.id then
+                local source = find_block(arrow.from)
+                table.insert(inputs, string.format("%s:%s:%s", arrow.binding, arrow.from,
+                    source and source.head_sha256 or ""))
+            end
+        end
+        table.sort(inputs)
+        return (code.head_sha256 or "") .. "|" .. table.concat(inputs, "|")
+    end
+
     local function run_code(id)
         local code = find_block(id)
-        if not code or code.kind ~= "code" or code.edit_mode then
+        if not code or code.kind ~= "code" or code.edit_mode or (code.run and code.run.status == "running") then
             return
         end
-        set_run(code, "running")
+        set_run(code, "running", { signature = run_signature(code) })
         table.insert(document.run_requests, code.id)
     end
 
@@ -171,6 +186,11 @@ return function(document, blocks, set_run, plural)
 
     local function run_finished(message)
         local code = find_block(message.id)
+        if not code then return end
+        if not code.run or code.run.status ~= "running" or code.run.signature ~= run_signature(code) then
+            set_run(code, "stale")
+            return
+        end
         local returned = {}
         for _, output in ipairs(message.outputs) do
             returned[output.binding] = true
@@ -184,9 +204,6 @@ return function(document, blocks, set_run, plural)
                 mark_downstream_stale(target)
             end
         end
-        if not code then
-            return
-        end
         if message.error then
             set_run(code, "error", { message = message.error })
             return
@@ -196,7 +213,7 @@ return function(document, blocks, set_run, plural)
         if not message.cache_hit then
             table.insert(parts, format_elapsed(message.elapsed_ms or 0))
         end
-        local fields = { cache_hit = message.cache_hit, tone = "ok" }
+        local fields = { cache_hit = message.cache_hit, tone = "ok", returned = returned }
         -- Tables this block wrote before but did not return this time keep
         -- their old rows; say so rather than deleting them.
         local missing = {}

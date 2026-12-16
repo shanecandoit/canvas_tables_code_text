@@ -176,21 +176,86 @@ return function(document, blocks, examples, flow, snippets)
             end
         end
         local total_rows = math.max(diff.expected_rows, diff.actual_rows)
-        local matching_rows = total_rows - diff.differing_rows
+        local schema_differs = #diff.missing_columns > 0 or #diff.extra_columns > 0 or #diff.type_mismatches > 0
+        local matching_rows = schema_differs and 0 or (total_rows - diff.differing_rows)
         local cell_total = diff.expected_rows * #want_cols
-        local bad_cells = #diff.cell_differences
+        local shared_rows = math.min(diff.expected_rows, diff.actual_rows)
+        local bad_cells = 0
+        for _, cell in ipairs(diff.cell_differences) do
+            if cell.row <= shared_rows then bad_cells = bad_cells + 1 end
+        end
         for _ in ipairs(diff.missing_columns) do
-            bad_cells = bad_cells + diff.expected_rows
+            bad_cells = bad_cells + shared_rows
         end
         if diff.actual_rows < diff.expected_rows then
             bad_cells = bad_cells + (diff.expected_rows - diff.actual_rows) * #want_cols
         end
-        local percent = cell_total > 0 and math.floor((cell_total - bad_cells) / cell_total * 100 + 0.5) or 0
+        local percent = cell_total > 0 and math.max(0, math.floor((cell_total - bad_cells) / cell_total * 100 + 0.5)) or 0
         return {
             matching_columns = matching_columns, column_count = column_count,
             matching_rows = matching_rows, total_rows = total_rows,
             percent = percent, column_order_mismatch = diff.column_order_mismatch,
         }
+    end
+
+    -- A retained output is not a current result if any step is out of date,
+    -- failed, or running. Runs may also stop returning an old output binding.
+    local function unavailable(steps, result)
+        for _, step in ipairs(steps) do
+            local status = step.run and step.run.status or "idle"
+            if status == "error" then return "A step failed · run it again to compare" end
+            if status == "running" then return "Running · waiting for a current result" end
+            if status ~= "ok" and result and result.head_sha256 then
+                return "Out of date · run the steps again to compare"
+            end
+        end
+        if not result or not result.head_sha256 then return nil end
+        local last = steps[#steps]
+        local returned = last and last.run and last.run.returned
+        if returned then
+            for _, arrow in ipairs(document.arrows) do
+                if arrow.from == last.id and arrow.to == result.id and not returned[arrow.binding] then
+                    return "Output not returned · the previous result is not current"
+                end
+            end
+        end
+        return nil
+    end
+
+    -- Keep the selection and wording in Lua. Every entry has a pair of values,
+    -- including schema and row-count differences that have no matching cell.
+    local function differences(diff)
+        local list = {}
+        local function add(description, expected, actual, explanation)
+            table.insert(list, { description = description, expected = expected, actual = actual,
+                explanation = explanation or "" })
+        end
+        for _, column in ipairs(diff.missing_columns) do
+            add("Missing column: " .. column, "Present", "Missing")
+        end
+        for _, column in ipairs(diff.extra_columns) do
+            add("Extra column: " .. column, "Not present", "Present")
+        end
+        local names = { string = "text", int = "integer", float = "decimal number", bool = "true/false", null = "empty" }
+        for _, item in ipairs(diff.type_mismatches) do
+            local expected, actual = names[item.expected] or item.expected, names[item.actual] or item.actual
+            add("Column type: " .. item.column, expected, actual,
+                "The values are stored as different types, even if they look alike. Check the input values and conversion in the step.")
+        end
+        if diff.column_order_mismatch then
+            add("Column order", "Expected column order", "Columns appear in a different order")
+        end
+        if diff.expected_rows ~= diff.actual_rows then
+            add("Number of rows", tostring(diff.expected_rows), tostring(diff.actual_rows),
+                "Rows are compared by position; rows beyond the shorter table have no counterpart.")
+        end
+        for _, cell in ipairs(diff.cell_differences) do
+            if cell.row <= math.min(diff.expected_rows, diff.actual_rows) then
+                add("Row " .. cell.row .. " · " .. cell.column,
+                    cell.expected or "(missing)", cell.actual or "(missing)")
+            end
+        end
+        return list
     end
 
     -- `✓ Matches Expected line totals`, or the gap in numbers:
@@ -357,16 +422,40 @@ return function(document, blocks, examples, flow, snippets)
     local function refresh_active(bridge, steps, want)
         local last = steps[#steps]
         local result = last and result_of(last) or nil
-        bridge.goal = goal_for(bridge, result, want)
+        local problem = unavailable(steps, result)
+        bridge.goal = problem and { text = problem, tone = "warn", hint = "Run the affected steps before comparing." }
+            or goal_for(bridge, result, want)
+        bridge.diff_available = not problem and want ~= nil and result ~= nil
+            and want.head_sha256 ~= nil and result.head_sha256 ~= nil
+            and want.head_sha256 ~= result.head_sha256
+        bridge.diff_action = "Show differences"
+        bridge.diff_view = nil
+        if bridge.diff_open and bridge.diff_available then
+            local entries = differences(host.diff_tables(want.content.value, result.content.value))
+            if #entries > 0 then
+                bridge.diff_index = math.max(1, math.min(bridge.diff_index or 1, #entries))
+                local entry = entries[bridge.diff_index]
+                bridge.diff_view = { position = string.format("Difference %d of %d", bridge.diff_index, #entries),
+                    description = entry.description, expected = entry.expected, actual = entry.actual,
+                    explanation = entry.explanation, has_multiple = #entries > 1 }
+            end
+        elseif not bridge.diff_available then
+            bridge.diff_open = false
+        end
         local want_title = want and (want.title and want.title ~= "" and want.title or ("Table #" .. want.id)) or nil
         bridge.paired_label = want_title and ("Compared with: " .. want_title) or "No want table yet"
         bridge.step_ids = {}
         bridge.step_chips = {}
+        local prefix = {}
         for _, step in ipairs(steps) do
             table.insert(bridge.step_ids, step.id)
-            bridge.step_chips[tostring(step.id)] = step_chip(step, want)
+            table.insert(prefix, step)
+            local output = result_of(step)
+            if not unavailable(prefix, output) then
+                bridge.step_chips[tostring(step.id)] = step_chip(step, want)
+            end
         end
-        bridge.suggestions = suggestions_for(bridge, steps, result, want)
+        bridge.suggestions = problem and {} or suggestions_for(bridge, steps, result, want)
         bridge.have_ids = {}
         for _, block in ipairs(member_tables(bridge, "have")) do
             table.insert(bridge.have_ids, block.id)
@@ -715,6 +804,20 @@ return function(document, blocks, examples, flow, snippets)
             or "Bridge auto-run is off: run each step yourself."
     end
 
+    local function set_diff(id, action)
+        local item = find(id)
+        if not item then return end
+        if action == "open" and item.diff_available then
+            item.diff_open, item.diff_index = true, 1
+        elseif action == "close" then
+            item.diff_open = false
+        elseif item.diff_open and action == "next" then
+            item.diff_index = (item.diff_index or 1) + 1
+        elseif item.diff_open and action == "previous" then
+            item.diff_index = (item.diff_index or 1) - 1
+        end
+    end
+
     local function step_summary(bridge, step, index)
         local chip = bridge.step_chips and bridge.step_chips[tostring(step.id)] or nil
         return {
@@ -784,6 +887,7 @@ return function(document, blocks, examples, flow, snippets)
         apply_suggestion = apply_suggestion,
         run_after = run_after,
         toggle_auto_run = toggle_auto_run,
+        set_diff = set_diff,
         refresh = refresh,
         order = order,
         result_of = result_of,

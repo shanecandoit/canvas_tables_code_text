@@ -501,6 +501,11 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("bridge_id", bridge_id.as_str())?;
             table.set("enabled", *enabled)?;
         }
+        Msg::SetBridgeDiff { bridge_id, action } => {
+            table.set("type", "set_bridge_diff")?;
+            table.set("bridge_id", bridge_id.as_str())?;
+            table.set("action", action.as_str())?;
+        }
         Msg::DeleteExample { example_id } => {
             table.set("type", "delete_example")?;
             table.set("example_id", example_id.as_str())?;
@@ -954,6 +959,7 @@ mod tests {
                     code_id: 2,
                     table_id: 1,
                 },
+                Msg::RunCode(2),
                 Msg::RunFinished(RunResult {
                     code_id: 2,
                     error: None,
@@ -1102,12 +1108,14 @@ mod tests {
             .apply_messages(&[
                 Msg::AddBlock(BlockKind::Code),
                 Msg::AddBlock(BlockKind::Code),
+                Msg::RunCode(1),
                 result(1),
                 Msg::ToggleInput {
                     code_id: 2,
                     table_id: 3,
                 },
                 Msg::DeleteBlock(3),
+                Msg::RunCode(2),
                 result(2),
                 Msg::ToggleInput {
                     code_id: 1,
@@ -1121,6 +1129,53 @@ mod tests {
         assert!(!snapshot.blocks.iter().any(|block| block.id == 3));
         assert!(snapshot.notice.unwrap().contains("connections"));
         assert_eq!(snapshot.arrows.len(), 2);
+    }
+
+    #[test]
+    fn worker_result_for_an_older_input_is_not_applied() {
+        use crate::app::{RunOutput, RunResult};
+        let engine = test_engine();
+        engine
+            .apply_messages(&[
+                Msg::AddBlock(BlockKind::Table),
+                Msg::AddBlock(BlockKind::Code),
+                Msg::ToggleInput {
+                    code_id: 2,
+                    table_id: 1,
+                },
+                Msg::RunCode(2),
+                Msg::BeginEdit(1),
+                Msg::SetDraft {
+                    id: 1,
+                    content: BlockContent::Table(TableData {
+                        columns: vec!["value".into()],
+                        rows: vec![vec!["2".into()]],
+                    }),
+                },
+                Msg::CommitEdit(1),
+                Msg::RunFinished(RunResult {
+                    code_id: 2,
+                    error: None,
+                    cache_hit: false,
+                    elapsed_ms: 1.0,
+                    outputs: vec![RunOutput {
+                        binding: "result".into(),
+                        uuid: Uuid::now_v7().to_string(),
+                        sha256: "a".repeat(64),
+                        content: BlockContent::Table(TableData {
+                            columns: vec!["value".into()],
+                            rows: vec![vec!["1".into()]],
+                        }),
+                    }],
+                }),
+            ])
+            .unwrap();
+        let snapshot = engine.snapshot().unwrap();
+        assert_eq!(snapshot.blocks.len(), 2, "stale output was not added");
+        assert_eq!(
+            engine.block(2).run.unwrap().status,
+            crate::app::RunStatus::Stale
+        );
     }
 
     #[test]

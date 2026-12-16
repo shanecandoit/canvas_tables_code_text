@@ -1470,11 +1470,26 @@ mod tests {
 
         let folder = harness.release_folder();
         drop(harness);
-        let restored = Workspace::open(folder.path(), Start::Blank).unwrap();
+        let mut restored = Workspace::open(folder.path(), Start::Blank).unwrap();
         let snapshot = restored.snapshot().unwrap();
         let restored_want = snapshot.blocks.iter().find(|b| b.id == want).unwrap();
         assert_eq!(restored_want.role, BlockRole::Want);
-        assert_eq!(restored_want.badge.as_ref().unwrap().text, "✓ VERIFIED");
+        assert_eq!(restored_want.badge.as_ref().unwrap().text, "no match yet");
+        restored.apply(&[Msg::RunCode(code)]).unwrap();
+        restored.wait_for_runs(WAIT).unwrap();
+        let snapshot = restored.snapshot().unwrap();
+        assert_eq!(
+            snapshot
+                .blocks
+                .iter()
+                .find(|b| b.id == want)
+                .unwrap()
+                .badge
+                .as_ref()
+                .unwrap()
+                .text,
+            "✓ VERIFIED"
+        );
     }
 
     /// End-to-end Examples: "New example" makes a frame with a have table,
@@ -1948,7 +1963,7 @@ mod tests {
         assert_eq!(restored_bridge.want_id, Some(want));
         assert_eq!(
             restored_bridge.goal.as_ref().unwrap().text,
-            "✓ Matches Table #2"
+            "Out of date · run the steps again to compare"
         );
     }
 
@@ -2242,7 +2257,126 @@ mod tests {
         let snapshot = reopened.snapshot().unwrap();
         assert_eq!(
             snapshot.bridges[0].goal.as_ref().unwrap().text,
-            "✓ Matches Expected line totals"
+            "Out of date · run the steps again to compare"
         );
+    }
+
+    #[test]
+    fn bridge_comparison_navigates_differences_and_rejects_old_results() {
+        let mut harness = Harness::new();
+        let have = harness.orders();
+        let want = harness.add_table(&["qty", "missing"], &[&["007", "x"]]);
+        harness.apply(vec![
+            Msg::SetRole {
+                id: want,
+                role: "want".into(),
+            },
+            Msg::MakeExample {
+                member_ids: vec![have, want],
+                ask_roles: false,
+            },
+        ]);
+        let example = harness.snapshot().examples[0].id.clone();
+        harness.apply(vec![Msg::NewBridge {
+            example_id: Some(example),
+        }]);
+        let bridge = harness.snapshot().bridges[0].clone();
+        let step = bridge.step_ids[0];
+        let comparison = |action: &str| Msg::SetBridgeDiff {
+            bridge_id: bridge.id.clone(),
+            action: action.into(),
+        };
+        harness.apply(vec![comparison("open")]);
+        assert!(!harness.snapshot().bridges[0].diff_available);
+
+        harness.commit(step, BlockContent::Code(
+            "def transform(inputs):\n    return table(columns=[\"qty\", \"extra\"], rows=[[4, \"x\"], [8, \"y\"]])".into()));
+        harness.run(step);
+        let snapshot = harness.snapshot();
+        assert!(snapshot.bridges[0].diff_available);
+        harness.apply(vec![comparison("open")]);
+        let first = harness.snapshot().bridges[0].diff_view.clone().unwrap();
+        assert_eq!(first.description, "Missing column: missing");
+        assert_eq!((&*first.expected, &*first.actual), ("Present", "Missing"));
+        assert!(first.has_multiple);
+        harness.apply(vec![comparison("next"), comparison("next")]);
+        let type_diff = harness.snapshot().bridges[0].diff_view.clone().unwrap();
+        assert_eq!(type_diff.description, "Column type: qty");
+        assert_eq!(
+            (&*type_diff.expected, &*type_diff.actual),
+            ("text", "integer")
+        );
+        assert!(type_diff.explanation.contains("different types"));
+        harness.apply(vec![comparison("previous")]);
+        assert_eq!(
+            harness.snapshot().bridges[0]
+                .diff_view
+                .as_ref()
+                .unwrap()
+                .description,
+            "Extra column: extra"
+        );
+        harness.apply(vec![comparison("close")]);
+        assert!(harness.snapshot().bridges[0].diff_view.is_none());
+
+        harness.commit(
+            step,
+            BlockContent::Code("def transform(inputs):\n    return missing_name".into()),
+        );
+        let stale = harness.snapshot();
+        assert!(
+            stale.bridges[0]
+                .goal
+                .as_ref()
+                .unwrap()
+                .text
+                .starts_with("Out of date")
+        );
+        assert!(!stale.bridges[0].diff_available);
+        assert_ne!(harness.block(want).badge.unwrap().text, "✓ VERIFIED");
+        harness.run(step);
+        let failed = harness.snapshot();
+        assert!(
+            failed.bridges[0]
+                .goal
+                .as_ref()
+                .unwrap()
+                .text
+                .starts_with("A step failed")
+        );
+        assert!(!failed.bridges[0].diff_available);
+
+        harness.commit(step, BlockContent::Code(
+            "def transform(inputs):\n    return table(columns=[\"qty\", \"missing\"], rows=[[\"007\", \"x\"]])".into()));
+        harness.run(step);
+        assert!(
+            harness.snapshot().bridges[0]
+                .goal
+                .as_ref()
+                .unwrap()
+                .text
+                .starts_with("✓ Matches")
+        );
+
+        // A successful run that stops returning the old `result` must not
+        // present that retained, previously matching table as current.
+        harness.commit(step, BlockContent::Code(
+            "def transform(inputs):\n    return {\"other\": table(columns=[\"qty\"], rows=[[1]])}".into()));
+        assert!(
+            !harness.snapshot().bridges[0]
+                .step_chips
+                .contains_key(&step.to_string())
+        );
+        harness.run(step);
+        let missing_output = harness.snapshot();
+        assert!(
+            missing_output.bridges[0]
+                .goal
+                .as_ref()
+                .unwrap()
+                .text
+                .starts_with("Output not returned")
+        );
+        assert!(!missing_output.bridges[0].diff_available);
     }
 }

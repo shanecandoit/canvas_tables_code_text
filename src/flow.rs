@@ -347,13 +347,23 @@ fn render_bridge(
                             }
                             if let Some(goal) = &bridge.goal {
                                 let color = tone_color(goal.tone);
-                                let response = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&goal.text).strong().color(color),
-                                    ),
-                                );
+                                let text = RichText::new(&goal.text).strong().color(color);
+                                let response = if bridge.diff_available {
+                                    ui.add(egui::Button::new(text)).on_hover_text("Show differences")
+                                } else {
+                                    ui.add(egui::Label::new(text))
+                                };
+                                if bridge.diff_available && response.clicked() {
+                                    msgs.push(Msg::SetBridgeDiff { bridge_id: bridge.id.clone(), action: "open".into() });
+                                }
                                 if let Some(hint) = &goal.hint {
                                     response.on_hover_text(hint);
+                                }
+                                if bridge.diff_available && ui.link(&bridge.diff_action).clicked() {
+                                    msgs.push(Msg::SetBridgeDiff {
+                                        bridge_id: bridge.id.clone(),
+                                        action: "open".into(),
+                                    });
                                 }
                             }
                             if !bridge.suggestions.is_empty() {
@@ -490,6 +500,68 @@ fn render_bridge(
         });
 
     render_form_dialog(child.ctx(), model, bridge, msgs);
+    render_bridge_diff(child.ctx(), bridge, msgs);
+}
+
+/// Draw one difference at a time; the expected and actual values share a
+/// single scroll area so their positions cannot drift apart.
+fn render_bridge_diff(ctx: &egui::Context, bridge: &crate::app::BridgeView, msgs: &mut Vec<Msg>) {
+    let Some(diff) = &bridge.diff_view else {
+        return;
+    };
+    let mut open = true;
+    egui::Window::new("Compare expected and actual")
+        .id(egui::Id::new(("bridge-diff", &bridge.id)))
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(560.0)
+        .show(ctx, |ui| {
+            ui.label(RichText::new(&diff.position).small());
+            ui.label(RichText::new(&diff.description).strong());
+            ui.add_space(8.0);
+            egui::ScrollArea::both()
+                .id_salt(("bridge-diff-values", &bridge.id))
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    egui::Grid::new(("bridge-diff-grid", &bridge.id))
+                        .min_col_width(200.0)
+                        .spacing(Vec2::new(20.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("Expected").strong().color(OK_COLOR));
+                            ui.label(RichText::new("Actual").strong().color(ERROR_COLOR));
+                            ui.end_row();
+                            ui.label(&diff.expected);
+                            ui.label(&diff.actual);
+                            ui.end_row();
+                        });
+                });
+            if !diff.explanation.is_empty() {
+                ui.add_space(8.0);
+                ui.label(&diff.explanation);
+            }
+            if diff.has_multiple {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    for (label, action) in [
+                        ("Previous difference", "previous"),
+                        ("Next difference", "next"),
+                    ] {
+                        if ui.button(label).clicked() {
+                            msgs.push(Msg::SetBridgeDiff {
+                                bridge_id: bridge.id.clone(),
+                                action: action.into(),
+                            });
+                        }
+                    }
+                });
+            }
+        });
+    if !open {
+        msgs.push(Msg::SetBridgeDiff {
+            bridge_id: bridge.id.clone(),
+            action: "close".into(),
+        });
+    }
 }
 
 fn chip_label(ui: &mut egui::Ui, text: &str) {
@@ -603,17 +675,6 @@ fn render_goal_card(
                         ui.add(
                             egui::Label::new(RichText::new(title_of(block)).strong()).truncate(),
                         );
-                        if let Some(badge) = &block.badge {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&badge.text)
-                                        .small()
-                                        .color(tone_color(badge.tone)),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(badge.hint.as_deref().unwrap_or(&badge.text));
-                        }
                     });
                     if let BlockContent::Table(table) = &block.content {
                         let total = table.rows.len();
@@ -1399,6 +1460,103 @@ mod tests {
                 .iter()
                 .any(|message| matches!(message, Msg::BeginEdit(1)))
         );
+    }
+
+    #[test]
+    fn bridge_goal_opens_comparison_and_next_button_dispatches_navigation() {
+        use crate::app::{Badge, BridgeDiffView};
+        use crate::lua::Start;
+        use crate::test_support::TempWorkspace;
+        fn find_text(shape: &egui::Shape, text: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.job.text == text => {
+                    Some(shape.pos + shape.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find_text(shape, text)),
+                _ => None,
+            }
+        }
+        let folder = TempWorkspace::new();
+        let mut workspace = crate::workspace::Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[Msg::NewBridge { example_id: None }])
+            .unwrap();
+        let mut snapshot = workspace.snapshot().unwrap();
+        let id = snapshot.bridges[0].id.clone();
+        snapshot.bridges[0].goal = Some(Badge {
+            text: "Show mismatch".into(),
+            tone: Tone::Warn,
+            hint: None,
+        });
+        snapshot.bridges[0].diff_available = true;
+        let ctx = egui::Context::default();
+        let mut messages = Vec::new();
+        let frame = |events: Vec<egui::Event>,
+                     time: f64,
+                     snapshot: &RenderSnapshot,
+                     messages: &mut Vec<Msg>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 800.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render(ui, ui.available_rect_before_wrap(), snapshot, messages);
+                });
+            })
+        };
+        let output = frame(vec![], 1.0, &snapshot, &mut messages);
+        let target = output
+            .shapes
+            .iter()
+            .find_map(|shape| find_text(&shape.shape, "Show mismatch"))
+            .unwrap();
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(
+            vec![egui::Event::PointerMoved(target), pointer(true)],
+            1.1,
+            &snapshot,
+            &mut messages,
+        );
+        let _ = frame(vec![pointer(false)], 1.2, &snapshot, &mut messages);
+        assert!(messages.iter().any(|message| matches!(message, Msg::SetBridgeDiff { bridge_id, action } if bridge_id == &id && action == "open")));
+        messages.clear();
+        snapshot.bridges[0].diff_view = Some(BridgeDiffView {
+            position: "Difference 1 of 2".into(),
+            description: "Row 1 · qty".into(),
+            expected: "4".into(),
+            actual: "5".into(),
+            explanation: String::new(),
+            has_multiple: true,
+        });
+        let _ = frame(vec![], 2.0, &snapshot, &mut messages);
+        let output = frame(vec![], 2.01, &snapshot, &mut messages);
+        let target = output
+            .shapes
+            .iter()
+            .find_map(|shape| find_text(&shape.shape, "Next difference"))
+            .unwrap();
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(
+            vec![egui::Event::PointerMoved(target), pointer(true)],
+            2.1,
+            &snapshot,
+            &mut messages,
+        );
+        let _ = frame(vec![pointer(false)], 2.2, &snapshot, &mut messages);
+        assert!(messages.iter().any(|message| matches!(message, Msg::SetBridgeDiff { bridge_id, action } if bridge_id == &id && action == "next")));
     }
 
     #[test]

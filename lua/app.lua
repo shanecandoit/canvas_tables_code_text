@@ -317,6 +317,37 @@ local function closest_diff(want, derived)
 end
 
 local function refresh_badges(tables)
+    -- Old outputs remain on the canvas after a failure or edit. Only a
+    -- current producer and current derived inputs can verify a Want.
+    local checked, visiting = {}, {}
+    local function current_output(block)
+        if checked[block.id] ~= nil then return checked[block.id] end
+        if visiting[block.id] then return false end
+        visiting[block.id] = true
+        local current = false
+        for _, arrow in ipairs(document.arrows) do
+            if arrow.to == block.id then
+                local producer = find_block(arrow.from)
+                if producer and producer.kind == "code" and producer.run and producer.run.status == "ok"
+                    and producer.run.returned and producer.run.returned[arrow.binding] then
+                    current = true
+                    for _, input in ipairs(document.arrows) do
+                        if input.to == producer.id then
+                            local source = find_block(input.from)
+                            if source and source.role == "derived" and not current_output(source) then
+                                current = false
+                                break
+                            end
+                        end
+                    end
+                    break
+                end
+            end
+        end
+        visiting[block.id] = nil
+        checked[block.id] = current
+        return current
+    end
     local wants_by_hash = {}
     for _, block in ipairs(tables) do
         block.badge = nil
@@ -328,7 +359,8 @@ local function refresh_badges(tables)
     end
     local matched_by = {}
     for _, block in ipairs(tables) do
-        local wants = block.role == "derived" and block.head_sha256 and wants_by_hash[block.head_sha256]
+        local wants = block.role == "derived" and block.head_sha256 and current_output(block)
+            and wants_by_hash[block.head_sha256]
         if wants then
             local names = {}
             for _, want in ipairs(wants) do
@@ -344,7 +376,7 @@ local function refresh_badges(tables)
     end
     local derived = {}
     for _, block in ipairs(tables) do
-        if block.role == "derived" and block.head_sha256 and block.content
+        if block.role == "derived" and block.head_sha256 and current_output(block) and block.content
             and block.content.kind == "table" then
             table.insert(derived, block)
         end
@@ -633,6 +665,8 @@ local function update_one(message)
         bridge.insert_form(message.bridge_id, message.after_step, message.kind, message.fields)
     elseif kind == "set_bridge_auto_run" then
         bridge.toggle_auto_run(message.bridge_id, message.enabled)
+    elseif kind == "set_bridge_diff" then
+        bridge.set_diff(message.bridge_id, message.action)
     elseif kind == "set_flow_mode" then
         document.flow_mode = message.enabled
     elseif kind == "set_technical" then
