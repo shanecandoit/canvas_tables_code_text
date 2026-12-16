@@ -1170,7 +1170,8 @@ mod tests {
         assert_eq!(harness.run_state(line_totals.id).status, RunStatus::Stale);
         harness.run(line_totals.id);
         let want = harness.titled("Expected line totals");
-        assert_eq!(want.badge.unwrap().text, "no match yet");
+        // A mismatch now says why: which rows differ, from the Rust diff.
+        assert_eq!(want.badge.unwrap().text, "✗ 1 of 6 rows differ");
     }
 
     #[test]
@@ -1503,6 +1504,44 @@ mod tests {
                 .role,
             BlockRole::Have
         );
+    }
+
+    /// A want that differs from the closest derived table says why, using
+    /// the Rust diff engine on typed tables: missing columns, differing
+    /// rows, and the compared table in the hover hint.
+    #[test]
+    fn a_want_mismatch_explains_which_columns_differ() {
+        let mut harness = Harness::new();
+        let orders = harness.orders();
+        let code = harness.add_code(&line_totals(orders));
+        harness.connect(code, orders);
+        harness.run(code);
+        let _derived = harness.outputs(code)[0].1;
+
+        // A want with the right values but an extra column the result lacks.
+        let want = harness.add_table(
+            &["sku", "total", "note"],
+            &[&["A-100", "50.0", "x"], &["B-205", "60.0", "y"]],
+        );
+        harness.apply(vec![Msg::SetRole {
+            id: want,
+            role: "want".into(),
+        }]);
+        let badge = harness.block(want).badge.unwrap();
+        assert_eq!(badge.text, "✗ missing column note");
+        let hint = badge.hint.unwrap();
+        assert!(hint.contains("Compared with derived Table #"), "{hint}");
+        assert!(hint.contains("missing column note"), "{hint}");
+
+        // A want that differs in a cell explains the row difference.
+        harness.commit(
+            want,
+            table(&["sku", "total"], &[&["A-100", "51.0"], &["B-205", "60.0"]]),
+        );
+        let badge = harness.block(want).badge.unwrap();
+        assert_eq!(badge.text, "✗ 1 of 2 rows differ");
+        let hint = badge.hint.unwrap();
+        assert!(hint.contains("Compared with derived Table #"), "{hint}");
     }
 
     /// Every starter runs as inserted, on number-and-text tables and on

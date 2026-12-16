@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::app::{BlockContent, DemoStep, LuaDocument, Msg, RenderSnapshot};
+use crate::app::{BlockContent, DemoStep, LuaDocument, Msg, RenderSnapshot, TableData};
 use crate::canonical::Sha256Hash;
 use crate::cas::BlockKind;
 use crate::content::{content_from_payload, payload_from_content};
@@ -95,6 +95,104 @@ impl LuaStateEngine {
         host.set(
             "binding_name",
             lua.create_function(|_, text: String| Ok(crate::graph::sanitize_binding(&text)))?,
+        )?;
+        // host.diff_tables(want, actual) -> structured diff for the UI.
+        // Both tables are `{ columns = {names}, rows = {{cells}} }` as Lua
+        // holds committed content; Rust types them with the same rules used
+        // for hashing, so a cell-level comparison never disagrees with a
+        // hash check. Lua turns the result into the summary text.
+        host.set(
+            "diff_tables",
+            lua.create_function(|lua, (want, actual): (Value, Value)| {
+                let want: TableData = lua.from_value_with(want, FROM_LUA)?;
+                let actual: TableData = lua.from_value_with(actual, FROM_LUA)?;
+                let want_payload = crate::content::table_payload_from_strings(&want)
+                    .map_err(LuaError::external)?;
+                let actual_payload = crate::content::table_payload_from_strings(&actual)
+                    .map_err(LuaError::external)?;
+                let (
+                    crate::cas::BlockPayload::Table {
+                        columns: want_columns,
+                        rows: want_rows,
+                    },
+                    crate::cas::BlockPayload::Table {
+                        columns: actual_columns,
+                        rows: actual_rows,
+                    },
+                ) = (want_payload, actual_payload)
+                else {
+                    return Err(LuaError::external("diff_tables needs two table payloads"));
+                };
+                let diff = crate::table_diff::diff_tables(
+                    &want_columns,
+                    &want_rows,
+                    &actual_columns,
+                    &actual_rows,
+                );
+                let result = lua.create_table()?;
+                result.set("equal", diff.is_empty())?;
+                result.set("expected_rows", diff.expected_rows)?;
+                result.set("actual_rows", diff.actual_rows)?;
+                let to_list = |lua: &Lua, items: Vec<String>| -> LuaResult<Table> {
+                    let list = lua.create_table()?;
+                    for (index, item) in items.into_iter().enumerate() {
+                        list.set(index + 1, item)?;
+                    }
+                    Ok(list)
+                };
+                let missing_count = diff.missing_columns.len();
+                let extra_count = diff.extra_columns.len();
+                let type_count = diff.type_mismatches.len();
+                let column_order_mismatch = diff.column_order_mismatch;
+                result.set("missing_columns", to_list(lua, diff.missing_columns)?)?;
+                result.set("extra_columns", to_list(lua, diff.extra_columns)?)?;
+                result.set("column_order_mismatch", column_order_mismatch)?;
+                let type_mismatches = lua.create_table()?;
+                let type_name = |ty: &crate::cas::TableType| match ty {
+                    crate::cas::TableType::Bool => "bool",
+                    crate::cas::TableType::Int => "int",
+                    crate::cas::TableType::Float => "float",
+                    crate::cas::TableType::String => "string",
+                    crate::cas::TableType::Null => "null",
+                };
+                for (index, mismatch) in diff.type_mismatches.into_iter().enumerate() {
+                    let entry = lua.create_table()?;
+                    entry.set("column", mismatch.column)?;
+                    entry.set("expected", type_name(&mismatch.expected))?;
+                    entry.set("actual", type_name(&mismatch.actual))?;
+                    type_mismatches.set(index + 1, entry)?;
+                }
+                result.set("type_mismatches", type_mismatches)?;
+                let cells = lua.create_table()?;
+                for (index, cell) in diff.cell_differences.iter().enumerate() {
+                    let entry = lua.create_table()?;
+                    entry.set("row", cell.row + 1)?;
+                    entry.set("column", cell.column.as_str())?;
+                    entry.set("expected", cell.expected.as_deref())?;
+                    entry.set("actual", cell.actual.as_deref())?;
+                    cells.set(index + 1, entry)?;
+                }
+                result.set("cell_differences", cells)?;
+                // Rows that disagree in some shared column, plus rows that
+                // exist on only one side.
+                let mut differing_rows = std::collections::BTreeSet::new();
+                for cell in &diff.cell_differences {
+                    differing_rows.insert(cell.row);
+                }
+                let expected_rows = diff.expected_rows;
+                let actual_rows = diff.actual_rows;
+                for row in expected_rows.min(actual_rows)..expected_rows.max(actual_rows) {
+                    differing_rows.insert(row);
+                }
+                result.set("differing_rows", differing_rows.len())?;
+                let difference_count = missing_count
+                    + extra_count
+                    + type_count
+                    + differing_rows.len()
+                    + usize::from(column_order_mismatch);
+                result.set("difference_count", difference_count)?;
+                Ok(result)
+            })?,
         )?;
         lua.globals().set("host", host)?;
         lua.load(LUA_APP_SCRIPT).set_name("@lua/app.lua").exec()?;

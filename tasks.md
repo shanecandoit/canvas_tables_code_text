@@ -4,14 +4,12 @@ Task list for the desktop app: a native Rust host (`eframe` and `egui`) with an 
 Ground rules: app logic goes in Lua wherever it can (what a control does, what a label says); Rust hashes, stores, types tables, runs Starlark and draws. Each section starts with a one-line summary of finished work (details are in git history); the numbered items are what is left.
 
 Next up — HaveWant and FlowNotebook, in this order (the analyst workflow; everything else waits):
-1. HaveWantContract 3: role picker in the block header (`have`, `want`, `input`, `note`) — roles and their one-line explanations live in Lua; unlocks setting roles without hand-editing `.canvas.yaml`.
-2. YamlManifest 3 + HaveWantContract 1–2: `examples` in the schema (Lua validates membership), Example frames, "New example" / "Make example from selection".
-3. HaveWantContract 7: call `diff_tables` from the UI so a mismatch says why (`✗ 2 of 3 rows differ · missing column total`); Lua formats the summary. Unblocks FlowNotebook 18 (goal bar) and 20 (suggestions).
-4. FlowNotebook 16–18, 21: the bridge slice — New bridge, explicit Want pairing, goal bar, + Add step. Bridge state (steps, pairing, suggestions) is Lua-owned.
-5. FlowNotebook 20, 22: next-step suggestions and form steps writing Starlark from `lua/snippets.lua`.
-6. FlowNotebook 28 + HaveWantContract 18: the example bridge with an end-to-end ✓ test, then headless `canvas verify`.
+1. HaveWantContract 1–2 finish: a selection tool so "Make example from selection" asks for the role of each table without one, and moving an Example frame moves its members.
+2. FlowNotebook 16–18, 21: the bridge slice — New bridge, explicit Want pairing, goal bar, + Add step. Bridge state (steps, pairing, suggestions) is Lua-owned.
+3. FlowNotebook 20, 22: next-step suggestions and form steps writing Starlark from `lua/snippets.lua`.
+4. FlowNotebook 28 + HaveWantContract 18: the example bridge with an end-to-end ✓ test, then headless `canvas verify`.
 Quick wins after the analyst workflow (small, high value): UiFriendliness 43 (`Ctrl+S` notice), 39 (slim toolbar), 37 (readable tables), 31 (view-only sort and filter), 33 (reload from file), 36 (what changed after a re-run), 23 (Run all out of date).
-Done along the way: FlowNotebook 15 (card layout fix), an e2e test fixing the exercise in Flow across view switches and a reopen (validation 13, partial), UI scale/window persistence (UiFriendliness 1).
+Done along the way: FlowNotebook 15 (card layout fix), an e2e test fixing the exercise in Flow across view switches and a reopen (validation 13, partial), UI scale/window persistence (UiFriendliness 1), HaveWantContract 3 (role picker in the block header, roles and explanations in Lua), YamlManifest 3 + HaveWantContract 1 (the `examples` schema entry, validation and an Example frame with two lanes), HaveWantContract 2 (New example; "Make example" wraps every loose table until a selection exists), HaveWantContract 7 (`host.diff_tables` in Rust, Lua formats `✗ 2 of 3 rows differ · missing column total` on the want badge with the compared table in the hover hint).
 
 * Desktop Shell and [[EguiRenderer]]
 Done: `eframe` window with native HiDPI scale combined with the Lua zoom; bundled proportional and monospace fonts, with a test that every symbol drawn has a glyph.
@@ -53,7 +51,7 @@ Done: sharded `.objects/sha256/` layout; atomic, read-only, deduplicated writes 
 Done: `.canvas.yaml` schema (viewport, blocks with role and layout, arrows with bindings), saved atomically on a debounced background writer after objects are flushed, and restored on reopening; layout coordinates saved as whole numbers.
 1. [ ] Add schema validation and helpful line-number diagnostics when loading `.canvas.yaml` files edited manually by users in external text editors. (Done: version, IDs, hashes, geometry, arrow references and object kind checks; YAML syntax errors include locations. Open: locations for semantic errors.)
 2. [ ] Support workspace export helpers that write snapshot CSV or JSON files into an optional `exports/` folder for external tools.
-3. [ ] Add the `examples` list (title, layout, member UUIDs, comparison options) to the schema and validation, as sketched in `spec.md` §7. Needed by [[HaveWantContract]] task 1.
+3. [x] Add the `examples` list (title, layout, member UUIDs, comparison options) to the schema and validation, as sketched in `spec.md` §7. Needed by [[HaveWantContract]] task 1. Done: `examples` entries with id, title, layout, member UUIDs and `compare: exact`; validation rejects unknown or repeated members and duplicate ids; Lua exports/imports membership and an older file without `examples` still loads.
 4. [ ] Detect `.canvas.yaml` changed on disk while the app is open (by Git or an editor) and offer to reload instead of overwriting it on the next save.
 
 
@@ -171,15 +169,15 @@ Design: roles stay on blocks; an **Example** groups them.
 - Examples hold data, not code, so they stay plain blocks plus a frame: nothing new is hashed, and a frame can be deleted without losing its tables.
 
 Example frames (core):
-1. [ ] Add an Example frame (`kind: example` entry in `.canvas.yaml` with `title`, member UUIDs and layout), drawn behind its members with a title bar and Have | Want lanes. Moving the frame moves its members; deleting it asks whether to keep the tables.
-2. [ ] Add a "New example" action that creates a frame with one empty have table, one empty want table and a note, and "Make example from selection", which asks for the role of any table without one.
-3. [ ] Add a role picker in the block header (`have`, `want`, `input`, `note`) with a one-line explanation of each; `derived` is set only by runs. Moving a table between lanes changes its role, and undo puts it back.
+1. [ ] Add an Example frame (`kind: example` entry in `.canvas.yaml` with `title`, member UUIDs and layout), drawn behind its members with a title bar and Have | Want lanes. Moving the frame moves its members; deleting it asks whether to keep the tables. (Done: the frame is drawn behind its members with a title bar and Have | Want lanes; deleting the frame keeps the tables; membership comes from the stored list. Open: dragging the frame moves its members; the delete confirmation dialog has no keep-tables choice yet.)
+2. [ ] Add a "New example" action that creates a frame with one empty have table, one empty want table and a note, and "Make example from selection", which asks for the role of any table without one. (Done: File → New example; "Make example" wraps every table not yet in a frame and gives un-roling tables `have`; no selection tool yet, so the selection is all loose tables. Open: selection-based version, asking for roles.)
+3. [x] Add a role picker in the block header (`have`, `want`, `input`, `note`) with a one-line explanation of each; `derived` is set only by runs. Moving a table between lanes changes its role, and undo puts it back. (Done: Lua offers the four roles with hints, validates `set_role`; Rust draws the picker on the canvas and in Flow. Lane moves and undo come with Example frames.)
 4. [ ] Wire a Code block to Examples (Inputs menu lists Examples as well as tables). Check that every wired Example provides the same input names and say which one is missing a table, such as "Example *refunds* has no `products`".
 5. [ ] Run a Code block once per wired Example in the worker pool, with an execution cache key per Example. Show each result in its frame's actual slot; it is a `derived` block that belongs to the frame.
 6. [ ] Show a summary on the Code block, such as `2 of 3 examples verified`, and per-Example status on each frame title (`✓`, `✗ 2 rows differ`, `out of date`).
 
 Seeing the gap:
-7. [ ] When an actual result and its want differ, run `diff_tables` in Rust (on a worker for large tables) and pass a summary to Lua: `✗ 2 of 3 rows differ · missing column total`, instead of "no match yet".
+7. [x] When an actual result and its want differ, run `diff_tables` in Rust (on a worker for large tables) and pass a summary to Lua: `✗ 2 of 3 rows differ · missing column total`, instead of "no match yet". (Done: `host.diff_tables` types both tables and returns the structured diff; Lua picks the closest derived table and words `✗ 1 of 6 rows differ`, `✗ missing column note`, type mismatches, column order and cell counts, with the compared table in the hover hint. The diff runs on the UI thread for now.)
 8. [ ] Render inline red and green cell diff highlights in the actual table, with `expected` and `actual` on hover, and mark missing or extra rows and columns.
 9. [ ] Add a side-by-side diff view (expected | actual) for an Example, with "next difference" navigation, that scrolls both tables together.
 10. [ ] Explain type mismatches in words: "`qty` is text in want, number in result: `007` stays text, write `int(...)`", since typed hashing makes `4` and `"4"` different.

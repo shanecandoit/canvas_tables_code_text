@@ -232,6 +232,79 @@ end
 
 -- Have/Want check. Equal hashes mean exactly the same rows, columns and
 -- types, so a derived table that hashes like a want table is VERIFIED.
+-- Why a want and an actual table differ, in one short line. The structured
+-- diff comes from Rust; Lua words it: `✗ 2 of 3 rows differ · missing
+-- column total`. A `✓` line means they match, which hash comparison would
+-- have caught first.
+local function format_diff(diff, want)
+    if diff.equal then
+        return "matches"
+    end
+    local parts = {}
+    if diff.expected_rows ~= diff.actual_rows then
+        table.insert(parts, string.format("expected %s, got %s",
+            plural(diff.expected_rows, "row"), plural(diff.actual_rows, "row")))
+    elseif diff.differing_rows > 0 then
+        table.insert(parts, string.format("%d of %d rows differ",
+            diff.differing_rows, diff.expected_rows))
+    end
+    if #diff.missing_columns > 0 then
+        table.insert(parts, (#diff.missing_columns == 1 and "missing column " or "missing columns ")
+            .. table.concat(diff.missing_columns, ", "))
+    end
+    if #diff.extra_columns > 0 then
+        table.insert(parts, (#diff.extra_columns == 1 and "extra column " or "extra columns ")
+            .. table.concat(diff.extra_columns, ", "))
+    end
+    for _, mismatch in ipairs(diff.type_mismatches) do
+        table.insert(parts, string.format("`%s` is %s in want, %s in result",
+            mismatch.column, mismatch.expected, mismatch.actual))
+    end
+    if #parts == 0 and diff.column_order_mismatch then
+        table.insert(parts, "column order differs")
+    end
+    if #parts == 0 and #diff.cell_differences > 0 then
+        local columns = want and want.content and want.content.value
+            and #want.content.value.columns or 0
+        local total = diff.expected_rows * columns
+        if total > 0 then
+            table.insert(parts, string.format("%d of %d cells differ",
+                #diff.cell_differences, total))
+        else
+            table.insert(parts, plural(#diff.cell_differences, "cell") .. " differ")
+        end
+    end
+    if #parts == 0 then
+        return "✗ differs (numbers, text and order must match exactly)"
+    end
+    return "✗ " .. table.concat(parts, " · ")
+end
+
+-- The badge is one header line; the hover hint keeps the full wording.
+local function short_diff(text, limit)
+    if #text > limit then
+        return text:sub(1, limit - 1):gsub("%s+$", "") .. "…"
+    end
+    return text
+end
+
+-- The derived table a want is currently furthest from matching, if any:
+-- pick the closest one (fewest differences) so the summary explains the
+-- gap the analyst is actually looking at. Hash equality stays the judge of
+-- `✓ VERIFIED`; this only words a mismatch.
+local function closest_diff(want, derived)
+    local best, best_count
+    for _, block in ipairs(derived) do
+        if block.head_sha256 and block.content and block.content.kind == "table" then
+            local diff = host.diff_tables(want.content.value, block.content.value)
+            if diff.difference_count < (best_count or math.huge) then
+                best, best_count = { block = block, diff = diff }, diff.difference_count
+            end
+        end
+    end
+    return best
+end
+
 local function refresh_badges(tables)
     local wants_by_hash = {}
     for _, block in ipairs(tables) do
@@ -258,6 +331,13 @@ local function refresh_badges(tables)
             }
         end
     end
+    local derived = {}
+    for _, block in ipairs(tables) do
+        if block.role == "derived" and block.head_sha256 and block.content
+            and block.content.kind == "table" then
+            table.insert(derived, block)
+        end
+    end
     for _, block in ipairs(tables) do
         if block.role == "want" then
             if matched_by[block.id] then
@@ -266,10 +346,24 @@ local function refresh_badges(tables)
                     hint = "Derived table " .. table.concat(matched_by[block.id], ", ") .. " matches this exactly.",
                 }
             else
-                block.badge = {
-                    text = "no match yet", tone = "warn",
-                    hint = "No derived table has exactly these rows, columns and types yet.",
-                }
+                local closest = block.head_sha256 and closest_diff(block, derived)
+                if closest and not closest.diff.equal then
+                    local full = format_diff(closest.diff, block)
+                    block.badge = {
+                        text = short_diff(full, 44),
+                        tone = "warn",
+                        hint = string.format(
+                            "Compared with derived Table #%d%s: %s",
+                            closest.block.id,
+                            closest.block.title and (" (" .. closest.block.title .. ")") or "",
+                            full),
+                    }
+                else
+                    block.badge = {
+                        text = "no match yet", tone = "warn",
+                        hint = "No derived table has exactly these rows, columns and types yet.",
+                    }
+                end
             end
         end
     end
