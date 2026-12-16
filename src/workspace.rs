@@ -227,7 +227,15 @@ impl Workspace {
                     | Msg::SetRole { .. }
                     | Msg::NewExample
                     | Msg::MakeExample { .. }
+                    | Msg::MoveExample { .. }
                     | Msg::DeleteExample { .. }
+                    | Msg::NewBridge { .. }
+                    | Msg::AddBridgeStep { .. }
+                    | Msg::RemoveBridgeStep { .. }
+                    | Msg::MoveBridgeStep { .. }
+                    | Msg::BridgeSuggestion { .. }
+                    | Msg::BridgeForm { .. }
+                    | Msg::SetBridgeAutoRun { .. }
             )
         }) {
             self.save_manifest()?;
@@ -1437,6 +1445,7 @@ mod tests {
         // A frame with only one lane says what it is missing.
         harness.apply(vec![Msg::MakeExample {
             member_ids: vec![orders, code],
+            ask_roles: false,
         }]);
         let snapshot = harness.snapshot();
         assert_eq!(snapshot.examples.len(), 2);

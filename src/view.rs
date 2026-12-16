@@ -42,12 +42,30 @@ pub fn render(
                 canvas::render(ui, rect, model, msgs);
             }
             if model.blocks.is_empty() {
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "Empty canvas — use + Text, + Code, + Table, or File → Load example",
-                    egui::FontId::proportional(15.0),
-                    egui::Color32::GRAY,
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_center_size(rect.center(), Vec2::new(520.0, 120.0))),
+                    |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Empty canvas — use + Text, + Code, + Table, or File → Load example",
+                                )
+                                .size(15.0)
+                                .color(egui::Color32::GRAY),
+                            );
+                            ui.add_space(10.0);
+                            if ui
+                                .button("New bridge")
+                                .on_hover_text(
+                                    "Start a Have → Want page: Have at the top, Want at the bottom, one empty step between",
+                                )
+                                .clicked()
+                            {
+                                msgs.push(Msg::NewBridge { example_id: None });
+                            }
+                        });
+                    },
                 );
             }
         });
@@ -59,6 +77,7 @@ pub fn render(
         }
     }
     render_status(ctx, model, status_message);
+    render_role_question(ctx, model, msgs);
 
     render_scale_controls(ctx, model, msgs);
     canvas_rect
@@ -101,6 +120,19 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
         })
         .map(|block| block.id)
         .collect();
+    // A selection turns into an example; without one, every loose table is
+    // wrapped. Tables still on the default role are asked for have or want.
+    let selected: Vec<u64> = model
+        .blocks
+        .iter()
+        .filter(|block| model.selection.contains(&block.id) && block.kind != BlockKind::Code)
+        .map(|block| block.id)
+        .collect();
+    let example_members = if selected.is_empty() {
+        loose_tables.clone()
+    } else {
+        selected.clone()
+    };
     ui.menu_button("File", |ui| {
         if ui.button("New canvas…").clicked() {
             msgs.push(Msg::RequestNewCanvas);
@@ -119,14 +151,38 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
             ui.close_menu();
         }
         if ui
-            .add_enabled(!loose_tables.is_empty(), egui::Button::new("Make example"))
-            .on_hover_text("Wrap every table not yet in an example in a new Example frame")
-            .on_disabled_hover_text("Every table is already in an example. Use + Table to add one.")
+            .add_enabled(
+                !example_members.is_empty(),
+                egui::Button::new(if selected.is_empty() {
+                    "Make example"
+                } else {
+                    "Make example from selection"
+                }),
+            )
+            .on_hover_text(if selected.is_empty() {
+                "Wrap every table not yet in an example in a new Example frame"
+            } else {
+                "Wrap the selected blocks in a new Example frame and ask for each table's role"
+            })
+            .on_disabled_hover_text(
+                "Select blocks (Shift+Click) or add a table with + Table first.",
+            )
             .clicked()
         {
             msgs.push(Msg::MakeExample {
-                member_ids: loose_tables.clone(),
+                member_ids: example_members.clone(),
+                ask_roles: !selected.is_empty(),
             });
+            ui.close_menu();
+        }
+        if ui
+            .button("New bridge")
+            .on_hover_text(
+                "Make a Flow page: the Have tables at the top, the Want at the bottom, and one empty step between",
+            )
+            .clicked()
+        {
+            msgs.push(Msg::NewBridge { example_id: None });
             ui.close_menu();
         }
         if ui.button("Screenshot").clicked() {
@@ -212,6 +268,52 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
             ui.close_menu();
         }
     });
+}
+
+/// After "Make example from selection", ask for the role of each table
+/// that still has the default `input` role. Lua decides which tables are
+/// pending; clicking a role sends SetRole and Lua clears the question.
+fn render_role_question(ctx: &egui::Context, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
+    let Some(question) = &model.role_question else {
+        return;
+    };
+    if question.table_ids.is_empty() {
+        return;
+    }
+    egui::Window::new("Role for each table")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, -120.0))
+        .show(ctx, |ui| {
+            ui.label("Is each table data you start from, or the result you expect?");
+            for id in &question.table_ids {
+                let Some(block) = model.blocks.iter().find(|block| block.id == *id) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    let title = block
+                        .title
+                        .as_deref()
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or("Table");
+                    ui.label(egui::RichText::new(format!("#{id} {title}")).strong());
+                    for role in ["have", "want"] {
+                        let (label, hint) = block
+                            .role_choices
+                            .iter()
+                            .find(|choice| choice.role == role)
+                            .map(|choice| (role, choice.hint.as_str()))
+                            .unwrap_or((role, ""));
+                        if ui.button(label).on_hover_text(hint).clicked() {
+                            msgs.push(Msg::SetRole {
+                                id: *id,
+                                role: role.to_owned(),
+                            });
+                        }
+                    }
+                });
+            }
+        });
 }
 
 fn render_status(ctx: &egui::Context, model: &RenderSnapshot, status_message: &str) {

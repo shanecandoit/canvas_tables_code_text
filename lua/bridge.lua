@@ -4,7 +4,12 @@
 -- result output is paired with the example's want table explicitly (stored
 -- on the bridge, never inferred from equal hashes), and a goal bar says how
 -- far the last result is from the want.
-return function(document, blocks, examples, flow)
+--
+-- The view shows: the Have tables pinned at the top, one empty step in the
+-- middle, and the Want pinned at the bottom. All bridge state (steps, the
+-- explicit pairing, progress chips, suggestions) is Lua-owned; Rust only
+-- draws it.
+return function(document, blocks, examples, flow, snippets)
     local find_block, new_block = blocks.find_block, blocks.new_block
     local STEP_GAP, FRAME_PAD = 60, 24
 
@@ -15,6 +20,11 @@ return function(document, blocks, examples, flow)
             end
         end
         return nil
+    end
+
+    -- The active bridge shown in Flow: the last one created or opened.
+    local function active()
+        return document.bridges[document.active_bridge or 1]
     end
 
     local function example_of(bridge)
@@ -145,26 +155,14 @@ return function(document, blocks, examples, flow)
         return count == 1 and ("1 " .. word) or (count .. " " .. word .. "s")
     end
 
-    -- `✓ Matches Expected line totals`, or the gap in numbers:
-    -- `✗ 2 of 4 columns match · 5 of 6 rows match · 83% of cells match`.
-    local function goal_for(bridge, result, want)
-        local want_title = want and (want.title and want.title ~= "" and want.title or ("Table #" .. want.id))
-            or "the want"
-        if not want then
-            return { text = "Add a want table to this Example", tone = "warn",
-                hint = "A bridge compares the last step's result with the Example's want table." }
+    -- How much of the Want the result already has: matching columns, rows
+    -- and cells, from the Rust diff. `nil` when there is nothing to compare.
+    local function progress(diff, want)
+        if diff.equal then
+            return { percent = 100, columns = #want.content.value.columns, want_columns = #want.content.value.columns }
         end
-        if not result or not result.head_sha256 then
-            return { text = "Not run yet · compared with " .. want_title, tone = "muted",
-                hint = "Run the last step to compare its result with " .. want_title .. "." }
-        end
-        if result.head_sha256 == want.head_sha256 then
-            return { text = "✓ Matches " .. want_title, tone = "ok",
-                hint = "The last step's result has the same rows, columns and types as " .. want_title .. "." }
-        end
-        local diff = host.diff_tables(want.content.value, result.content.value)
         local want_cols = want.content.value.columns or {}
-        local column_count = math.max(#want_cols, #result.content.value.columns or {})
+        local column_count = math.max(#want_cols, #diff.actual_columns or {})
         local missing = {}
         for _, name in ipairs(diff.missing_columns) do missing[name] = true end
         local typed = {}
@@ -188,16 +186,62 @@ return function(document, blocks, examples, flow)
             bad_cells = bad_cells + (diff.expected_rows - diff.actual_rows) * #want_cols
         end
         local percent = cell_total > 0 and math.floor((cell_total - bad_cells) / cell_total * 100 + 0.5) or 0
-        local parts = {
-            string.format("%d of %d columns match", matching_columns, column_count),
-            string.format("%d of %d rows match", matching_rows, total_rows),
-            string.format("%d%% of cells match", percent),
+        return {
+            matching_columns = matching_columns, column_count = column_count,
+            matching_rows = matching_rows, total_rows = total_rows,
+            percent = percent, column_order_mismatch = diff.column_order_mismatch,
         }
-        if diff.column_order_mismatch and matching_columns == #want_cols then
+    end
+
+    -- `✓ Matches Expected line totals`, or the gap in numbers:
+    -- `✗ 2 of 4 columns match · 5 of 6 rows match · 83% of cells match`.
+    local function goal_for(bridge, result, want)
+        local want_title = want and (want.title and want.title ~= "" and want.title or ("Table #" .. want.id))
+            or "the want"
+        if not want then
+            return { text = "Add a want table to this Example", tone = "warn",
+                hint = "A bridge compares the last step's result with the Example's want table." }
+        end
+        if not result or not result.head_sha256 then
+            return { text = "Not run yet · compared with " .. want_title, tone = "muted",
+                hint = "Run the last step to compare its result with " .. want_title .. "." }
+        end
+        if result.head_sha256 == want.head_sha256 then
+            return { text = "✓ Matches " .. want_title, tone = "ok",
+                hint = "The last step's result has the same rows, columns and types as " .. want_title .. "." }
+        end
+        local diff = host.diff_tables(want.content.value, result.content.value)
+        local progress = progress(diff, want)
+        local parts = {
+            string.format("%d of %d columns match", progress.matching_columns, progress.column_count),
+            string.format("%d of %d rows match", progress.matching_rows, progress.total_rows),
+            string.format("%d%% of cells match", progress.percent),
+        }
+        if diff.column_order_mismatch and progress.matching_columns == #want.content.value.columns then
             table.insert(parts, "column order differs")
         end
         return { text = "✗ " .. table.concat(parts, " · "), tone = "warn",
             hint = "Compared with " .. want_title .. ". The diff opens from the goal bar." }
+    end
+
+    -- Per-step progress: a chip on each step's output saying how many want
+    -- columns it already has with matching values, so the analyst can see
+    -- which step moved them closer and which made things worse.
+    local function step_chip(step, want)
+        local result = result_of(step)
+        if not want or not result or not result.head_sha256 then
+            return nil
+        end
+        if result.head_sha256 == want.head_sha256 then
+            return "✓ matches the want"
+        end
+        local diff = host.diff_tables(want.content.value, result.content.value)
+        local progress = progress(diff, want)
+        local text = string.format("%d of %d want columns match", progress.matching_columns, #want.content.value.columns)
+        if progress.percent > 0 then
+            text = text .. string.format(" · %d%% of cells", progress.percent)
+        end
+        return text
     end
 
     -- Keep the pairing explicit: a bridge's want is one want table of its
@@ -208,7 +252,6 @@ return function(document, blocks, examples, flow)
         local wants = member_tables(bridge, "want")
         local current = bridge.want and find_block(bridge.want)
         if current and current.kind == "table" and current.role == "want" then
-            -- Still a valid want table of the example.
             for _, want in ipairs(wants) do
                 if want.id == current.id then
                     return want
@@ -216,6 +259,10 @@ return function(document, blocks, examples, flow)
             end
         end
         local replacement = wants[1]
+        if bridge.want and bridge.want ~= (replacement and replacement.id) then
+            document.notice = "The paired want table was removed; paired with "
+                .. (replacement and (replacement.title or "Table #" .. replacement.id) or "nothing") .. "."
+        end
         bridge.want = replacement and replacement.id or nil
         return replacement
     end
@@ -233,20 +280,128 @@ return function(document, blocks, examples, flow)
         end
     end
 
+    -- Suggestions from the diff, in plain words, each with the snippet that
+    -- writes the step: a Want column is missing → add column; extra rows →
+    -- keep only matching rows; fewer rows and a column of totals → group
+    -- and sum; extra columns → choose columns; same rows in another order →
+    -- sort. Hints only: nothing is inserted without a click.
+    local function suggestions_for(bridge, result, want)
+        local list = {}
+        if not want or not result or not result.head_sha256 or result.head_sha256 == want.head_sha256 then
+            return list
+        end
+        local diff = host.diff_tables(want.content.value, result.content.value)
+        local function add(id, text, hint, kind, fields)
+            table.insert(list, { id = id, text = text, hint = hint, kind = kind, fields = fields or {} })
+        end
+        for _, column in ipairs(diff.missing_columns) do
+            add("add_column_" .. column, "Add column `" .. column .. "`",
+                "A column the want has is missing from the result.", "add_column", { column = column })
+        end
+        if #diff.extra_columns > 0 then
+            add("choose_columns", "Choose columns",
+                "Keep only the columns the want has: " .. table.concat(want.content.value.columns, ", ") .. ".",
+                "choose_columns", { columns = want.content.value.columns })
+        end
+        local want_rows = want.content.value.rows or {}
+        local result_rows = result.content.value.rows or {}
+        if diff.actual_rows > diff.expected_rows then
+            add("keep_rows", "Keep only matching rows",
+                "The result has more rows than the want.", "keep_rows", {})
+        elseif diff.actual_rows < diff.expected_rows then
+            local total_like
+            for _, column in ipairs(want.content.value.columns) do
+                if column:lower():find("total") or column:lower():find("sum") or column:lower():find("count") then
+                    total_like = column
+                    break
+                end
+            end
+            if total_like then
+                add("group_sum", "Group and sum",
+                    "The want has fewer rows and a totals column `" .. total_like .. "`.",
+                    "group_sum", { column = total_like })
+            elseif #result_rows == 0 then
+                add("group_sum", "Group and sum",
+                    "The want has rows and the result has none yet.", "group_sum", {})
+            end
+        end
+        if #diff.cell_differences == 0 and diff.actual_rows == diff.expected_rows
+            and #diff.missing_columns == 0 and #diff.extra_columns == 0
+            and not diff.equal then
+            add("sort", "Sort",
+                "The same rows in another order; sort to match.", "sort", {})
+        end
+        return list
+    end
+
+    local function refresh_active(bridge, steps, want)
+        local last = steps[#steps]
+        local result = last and result_of(last) or nil
+        bridge.goal = goal_for(bridge, result, want)
+        local want_title = want and (want.title and want.title ~= "" and want.title or ("Table #" .. want.id)) or nil
+        bridge.paired_label = want_title and ("Compared with: " .. want_title) or "No want table yet"
+        bridge.step_ids = {}
+        bridge.step_chips = {}
+        for _, step in ipairs(steps) do
+            table.insert(bridge.step_ids, step.id)
+            bridge.step_chips[tostring(step.id)] = step_chip(step, want)
+        end
+        bridge.suggestions = suggestions_for(bridge, result, want)
+        bridge.have_ids = {}
+        for _, block in ipairs(member_tables(bridge, "have")) do
+            table.insert(bridge.have_ids, block.id)
+        end
+        bridge.want_id = want and want.id or nil
+        bridge.title = bridge.title and bridge.title ~= "" and bridge.title or "Bridge"
+        bridge.auto_run = bridge.auto_run ~= false
+        bridge.goal = bridge.goal or { text = "", tone = "muted" }
+        bridge.paired_label = bridge.paired_label or ""
+        bridge.suggestions = bridge.suggestions or {}
+    end
+
     local function refresh()
         for _, bridge in ipairs(document.bridges) do
             local steps = wire(bridge)
             local want = pair(bridge)
-            local last = steps[#steps]
-            local result = last and result_of(last) or nil
-            bridge.goal = goal_for(bridge, result, want)
-            local want_title = want and (want.title and want.title ~= "" and want.title or ("Table #" .. want.id)) or nil
-            bridge.paired_label = want_title and ("Compared with: " .. want_title) or "No want table yet"
-            bridge.step_ids = {}
-            for _, step in ipairs(steps) do
-                table.insert(bridge.step_ids, step.id)
+            refresh_active(bridge, steps, want)
+        end
+    end
+
+    -- The Flow order for a bridge: Have pinned at the top, the steps in
+    -- order with each step's result right under it, the Want pinned at
+    -- the bottom. Called after the generic dependency ordering.
+    local function order()
+        local bridge = active()
+        if not bridge or not document.flow_mode then
+            return
+        end
+        local order_ids, seen = {}, {}
+        local function push(id)
+            local block = find_block(id)
+            if block and not block.hidden and not seen[id] then
+                seen[id] = true
+                table.insert(order_ids, id)
             end
         end
+        for _, id in ipairs(bridge.have_ids or {}) do push(id) end
+        for _, step in ipairs(steps_of(bridge)) do
+            push(step.id)
+            for _, arrow in ipairs(document.arrows) do
+                if arrow.from == step.id then
+                    local target = find_block(arrow.to)
+                    if target and target.kind == "table" and target.role == "derived" then
+                        push(target.id)
+                    end
+                end
+            end
+        end
+        if bridge.want_id then push(bridge.want_id) end
+        for _, block in ipairs(document.blocks) do
+            if not block.hidden and not seen[block.id] then
+                table.insert(order_ids, block.id)
+            end
+        end
+        document.flow_order = order_ids
     end
 
     -- Where a new step goes on the Canvas: below the step it follows (same
@@ -268,7 +423,36 @@ return function(document, blocks, examples, flow)
         return 60, 60
     end
 
-    local function add_step(id, after_step)
+    -- Snippet context for a step: the tables wired into it, as the starter
+    -- library expects them.
+    local function step_context(step)
+        local inputs = {}
+        for _, arrow in ipairs(document.arrows) do
+            if arrow.to == step.id then
+                local source = find_block(arrow.from)
+                if source and source.kind == "table" then
+                    table.insert(inputs, {
+                        binding = arrow.binding,
+                        columns = source.content.value.columns,
+                        rows = source.content.value.rows,
+                    })
+                end
+            end
+        end
+        return { inputs = inputs }
+    end
+
+    local function set_step_source(step, source, title)
+        if not step.edit_mode then
+            blocks.begin_edit(step)
+        end
+        step.draft = { kind = "code", value = source }
+        if title then
+            step.title = title
+        end
+    end
+
+    local function add_step(id, after_step, fields)
         local bridge = find(id)
         if not bridge then
             document.notice = "No such bridge."
@@ -299,16 +483,50 @@ return function(document, blocks, examples, flow)
         wire(bridge)
         local source = after and (after.title or ("Code #" .. after.id)) or nil
         if after then
-            document.notice = string.format("Added %s after %s; it reads the previous result.",
+            document.notice = string.format("Added %s after %s · reads: previous result.",
                 step_title(index), source)
         elseif #steps == 0 then
-            document.notice = string.format("Added %s; it reads the Have tables. Write its transform and run it.",
-                step_title(index))
+            document.notice = string.format("Added %s · reads: %s. Write its transform and run it.",
+                step_title(index),
+                (function()
+                    local haves = {}
+                    for _, block in ipairs(member_tables(bridge, "have")) do
+                        table.insert(haves, block.title or ("Table #" .. block.id))
+                    end
+                    return #haves > 0 and table.concat(haves, ", ") or "no Have tables yet"
+                end)())
         else
-            document.notice = string.format("Added %s at the end; it reads the previous result.",
+            document.notice = string.format("Added %s at the end · reads: previous result.",
                 step_title(index))
         end
         return step, index
+    end
+
+    -- Remove a step from the chain: its block and arrows stay on the
+    -- Canvas, but the bridge no longer runs it and the following step reads
+    -- the step before it.
+    local function remove_step(id, step_id)
+        local bridge = find(id)
+        if not bridge then return nil end
+        for index, block_id in ipairs(bridge.steps) do
+            if block_id == step_id then
+                table.remove(bridge.steps, index)
+                local steps = steps_of(bridge)
+                renumber(steps)
+                wire(bridge)
+                document.notice = "Step removed from the bridge; its block stays on the Canvas."
+                return index
+            end
+        end
+        document.notice = "No such step in this bridge."
+        return nil
+    end
+
+    local function is_step(bridge, block_id)
+        for _, id in ipairs(bridge.steps or {}) do
+            if id == block_id then return true end
+        end
+        return false
     end
 
     local function create(example_id)
@@ -332,12 +550,145 @@ return function(document, blocks, examples, flow)
             auto_run = true,
         }
         table.insert(document.bridges, bridge)
+        document.active_bridge = #document.bridges
         local wants = member_tables(bridge, "want")
         bridge.want = wants[1] and wants[1].id or nil
         add_step(id, nil)
         document.flow_mode = true
         document.notice = "Bridge created: the Have tables are at the top, the Want at the bottom. Add a step or run Step 1."
         return bridge
+    end
+
+    -- The bridge for a block, if the block is one of its steps.
+    local function of_step(block_id)
+        for _, bridge in ipairs(document.bridges) do
+            if is_step(bridge, block_id) then
+                return bridge
+            end
+        end
+        return nil
+    end
+
+    -- Form steps: the common operations write plain Starlark from the
+    -- starter library; a form only shapes the snippet's context and title.
+    -- `kind` is one of filter, add_column, choose_columns, group_sum, join
+    -- and sort.
+    local function form_source(kind, step, fields)
+        fields = fields or {}
+        local context = step_context(step)
+        local input = context.inputs[1]
+        if not input then
+            return nil, "Connect a Have table or a previous step first."
+        end
+        local source, problem = snippets.form(kind, context, fields)
+        if not source then
+            return nil, problem or ("No form called '" .. tostring(kind) .. "'.")
+        end
+        return source, nil
+    end
+
+    local function insert_form(bridge_id, after_step, kind, fields)
+        local step = add_step(bridge_id, after_step)
+        if not step then return nil end
+        local source, problem = form_source(kind, step, fields)
+        if not source then
+            remove_step(bridge_id, step.id)
+            document.notice = problem
+            return nil
+        end
+        local title = snippets.form_title(kind, fields)
+        set_step_source(step, source, title)
+        document.notice = string.format("%s added · %s. Commit and run it.", title, "Show code to edit")
+        wire(find(bridge_id))
+        return step
+    end
+
+    local function apply_suggestion(bridge_id, suggestion_id)
+        local bridge = find(bridge_id)
+        if not bridge then return nil end
+        local chosen
+        for _, suggestion in ipairs(bridge.suggestions or {}) do
+            if suggestion.id == suggestion_id then chosen = suggestion break end
+        end
+        if not chosen then
+            document.notice = "That suggestion no longer applies."
+            return nil
+        end
+        local step = add_step(bridge_id, nil)
+        if not step then return nil end
+        local source, problem = form_source(chosen.kind, step, chosen.fields)
+        if not source then
+            remove_step(bridge_id, step.id)
+            document.notice = problem
+            return nil
+        end
+        local title = snippets.form_title(chosen.kind, chosen.fields)
+        set_step_source(step, source, title)
+        document.notice = string.format("%s added from the suggestion. Commit and run it.", title)
+        wire(bridge)
+        return step
+    end
+
+    -- Reordering: move a step to a new index in the chain (1-based).
+    local function move_step(id, step_id, to_index)
+        local bridge = find(id)
+        if not bridge then return nil end
+        local from_index
+        for index, block_id in ipairs(bridge.steps) do
+            if block_id == step_id then from_index = index break end
+        end
+        if not from_index then return nil end
+        table.insert(bridge.steps, from_index) -- hold the item while moving
+        local item = table.remove(bridge.steps, from_index + 1)
+        to_index = math.max(1, math.min(#bridge.steps + 1, math.floor(to_index or #bridge.steps)))
+        table.insert(bridge.steps, to_index, item)
+        renumber(steps_of(bridge))
+        wire(bridge)
+        document.notice = "Steps reordered; the pairing with the Want stays the same."
+        return to_index
+    end
+
+    -- Auto-run: after a step is committed in a bridge, queue the steps that
+    -- follow it (only committed code, cached, so this is cheap and safe).
+    local function run_after(block_id)
+        local bridge = of_step(block_id)
+        if not bridge or bridge.auto_run == false then
+            return
+        end
+        local queue = {}
+        local seen = false
+        for _, id in ipairs(bridge.steps) do
+            if seen then table.insert(queue, id) end
+            if id == block_id then seen = true end
+        end
+        for _, id in ipairs(queue) do
+            local step = find_block(id)
+            if step and not step.edit_mode and step.head_sha256 then
+                local status = step.run and step.run.status
+                if status ~= "running" and status ~= "ok" then
+                    flow.run_code(id)
+                end
+            end
+        end
+    end
+
+    local function toggle_auto_run(id, enabled)
+        local bridge = find(id)
+        if not bridge then return end
+        bridge.auto_run = enabled
+        document.notice = enabled and "Bridge auto-run is on: committing a step runs the steps after it."
+            or "Bridge auto-run is off: run each step yourself."
+    end
+
+    local function step_summary(bridge, step, index)
+        local chip = bridge.step_chips and bridge.step_chips[tostring(step.id)] or nil
+        return {
+            step_id = step.id,
+            index = index,
+            title = step.title and step.title ~= "" and step.title or step_title(index),
+            chip = chip,
+            title_hint = step.title and step.title ~= "" and step.title or nil,
+        }
     end
 
     local function export()
@@ -365,6 +716,7 @@ return function(document, blocks, examples, flow)
     local function restore(saved_rows, ids)
         document.bridges = {}
         document.next_bridge_id = 1
+        document.active_bridge = nil
         for _, entry in ipairs(saved_rows or {}) do
             local steps = {}
             for _, uuid in ipairs(entry.steps or {}) do
@@ -383,15 +735,25 @@ return function(document, blocks, examples, flow)
                 document.next_bridge_id = math.max(document.next_bridge_id, number + 1)
             end
         end
+        document.active_bridge = #document.bridges > 0 and 1 or nil
     end
 
     return {
         find = find,
+        active = active,
         create = create,
         add_step = add_step,
+        remove_step = remove_step,
+        move_step = move_step,
+        insert_form = insert_form,
+        apply_suggestion = apply_suggestion,
+        run_after = run_after,
+        toggle_auto_run = toggle_auto_run,
         refresh = refresh,
+        order = order,
         result_of = result_of,
         steps_of = steps_of,
+        of_step = of_step,
         export = export,
         restore = restore,
         plural = plural,

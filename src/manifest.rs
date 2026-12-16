@@ -32,6 +32,33 @@ pub struct CanvasManifest {
     /// List order is the order they were added. Older files have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<ExampleEntry>,
+    /// Bridges: an Example plus an ordered list of Code steps connected in
+    /// a chain, with the want table the last step's result is paired with.
+    /// Older files have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<BridgeEntry>,
+}
+
+/// A bridge in the manifest. Steps are ordinary Code blocks and `want` is
+/// an ordinary want table of the Example; the pairing is explicit, never
+/// inferred from equal hashes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BridgeEntry {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    pub example: String,
+    #[serde(default)]
+    pub steps: Vec<uuid::Uuid>,
+    /// The want table the last step's result is compared with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub want: Option<uuid::Uuid>,
+    #[serde(default = "default_auto_run")]
+    pub auto_run: bool,
+}
+
+fn default_auto_run() -> bool {
+    true
 }
 
 /// An Example frame on the canvas. It holds data, not code: the members
@@ -147,6 +174,7 @@ impl CanvasManifest {
             ui_scale: default_ui_scale(),
             window: None,
             examples: Vec::new(),
+            bridges: Vec::new(),
         }
     }
 
@@ -265,6 +293,44 @@ impl CanvasManifest {
                         example.id
                     )));
                 }
+            }
+        }
+        let mut bridge_ids = HashSet::new();
+        for bridge in &self.bridges {
+            if bridge.id.trim().is_empty() || !bridge_ids.insert(bridge.id.clone()) {
+                return Err(invalid(format!(
+                    "invalid or duplicate bridge id '{}'",
+                    bridge.id
+                )));
+            }
+            if !example_ids.contains(&bridge.example) {
+                return Err(invalid(format!(
+                    "bridge '{}' refers to unknown example '{}'",
+                    bridge.id, bridge.example
+                )));
+            }
+            let mut steps = HashSet::new();
+            for step in &bridge.steps {
+                if !uuids.contains(step) {
+                    return Err(invalid(format!(
+                        "bridge '{}' refers to unknown step block {step}",
+                        bridge.id
+                    )));
+                }
+                if !steps.insert(*step) {
+                    return Err(invalid(format!(
+                        "bridge '{}' lists step {step} twice",
+                        bridge.id
+                    )));
+                }
+            }
+            if let Some(want) = &bridge.want
+                && !uuids.contains(want)
+            {
+                return Err(invalid(format!(
+                    "bridge '{}' refers to unknown want block {want}",
+                    bridge.id
+                )));
             }
         }
         Ok(())

@@ -488,6 +488,9 @@ local function refresh_view()
     end)
     document.flow_order = {}
     for _, block in ipairs(visible) do table.insert(document.flow_order, block.id) end
+    if bridge then
+        bridge.order()
+    end
 end
 
 -- Example canvas -------------------------------------------------------
@@ -541,6 +544,9 @@ function initialize(options)
         next_example_id = 1,
         bridges = {},
         next_bridge_id = 1,
+        active_bridge = nil,
+        selection = {},
+        role_question = nil,
     }
     local blocks = make_blocks(document, set_run)
     find_block, commit_content, new_block = blocks.find_block, blocks.commit_content, blocks.new_block
@@ -551,7 +557,7 @@ function initialize(options)
     delete_block, undo_delete, take_runs = flow.delete_block, flow.undo_delete, flow.take_run_requests
     examples = require("examples")(document, blocks)
     bridge = require("bridge")(document, blocks, examples,
-        { mark_downstream_stale = mark_downstream_stale })
+        { mark_downstream_stale = mark_downstream_stale, run_code = run_code }, snippets)
     if options.example then
         build_example()
     end
@@ -572,13 +578,39 @@ local function update_one(message)
     elseif kind == "new_example" then
         examples.create_new()
     elseif kind == "make_example" then
-        examples.make_from_ids(message.member_ids)
+        examples.make_from_ids(message.member_ids, message.ask_roles)
     elseif kind == "delete_example" then
         examples.remove(message.example_id)
+    elseif kind == "move_example" then
+        examples.move(message.example_id, message.dx, message.dy)
+    elseif kind == "select_block" then
+        local id = message.id
+        local selected = document.selection
+        local at
+        for index, current in ipairs(selected) do
+            if current == id then at = index break end
+        end
+        if message.toggle then
+            if at then table.remove(selected, at) else table.insert(selected, id) end
+        elseif at then
+            table.remove(selected, at)
+        else
+            document.selection = { id }
+        end
     elseif kind == "new_bridge" then
         bridge.create(message.example_id)
     elseif kind == "add_bridge_step" then
         bridge.add_step(message.bridge_id, message.after_step)
+    elseif kind == "remove_bridge_step" then
+        bridge.remove_step(message.bridge_id, message.step_id)
+    elseif kind == "move_bridge_step" then
+        bridge.move_step(message.bridge_id, message.step_id, message.to_index)
+    elseif kind == "bridge_suggestion" then
+        bridge.apply_suggestion(message.bridge_id, message.suggestion_id)
+    elseif kind == "bridge_form" then
+        bridge.insert_form(message.bridge_id, message.after_step, message.kind, message.fields)
+    elseif kind == "set_bridge_auto_run" then
+        bridge.toggle_auto_run(message.bridge_id, message.enabled)
     elseif kind == "set_flow_mode" then
         document.flow_mode = message.enabled
     elseif kind == "set_technical" then
@@ -698,6 +730,9 @@ local function update_one(message)
             end
             block.draft = nil
             block.edit_mode = false
+            if block.kind == "code" and bridge then
+                bridge.run_after(block.id)
+            end
         end
     elseif kind == "discard_edit" then
         local block = find_block(message.id)
@@ -821,6 +856,7 @@ function restore_workspace(saved)
     document.camera = { offset_x = saved.viewport.pan_x, offset_y = saved.viewport.pan_y,
         zoom = saved.viewport.zoom }
     document.blocks, document.arrows, document.run_requests = {}, {}, {}
+    document.selection, document.role_question, document.active_bridge = {}, nil, nil
     document.next_id, document.next_arrow_id = 1, 1
     local ids = {}
     for _, entry in ipairs(saved.blocks) do

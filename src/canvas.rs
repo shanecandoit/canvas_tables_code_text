@@ -208,8 +208,11 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
             .constrain(false)
             .order(egui::Order::Middle)
             .show(ui.ctx(), |ui| {
+                let selected = model.selection.contains(&b.id);
                 let frame_color = if b.edit_mode {
                     Color32::from_rgb(120, 180, 255)
+                } else if selected {
+                    Color32::from_rgb(160, 200, 250)
                 } else {
                     Color32::from_gray(110)
                 };
@@ -236,7 +239,7 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                             let buttons_width = if show_role { 128.0 } else { 64.0 };
                             let header_width = (content_size.x - buttons_width).max(0.0);
                             let (header_rect, response) = ui
-                                .allocate_exact_size(Vec2::new(header_width, 18.0), Sense::drag());
+                                .allocate_exact_size(Vec2::new(header_width, 18.0), Sense::click_and_drag());
                             if show_controls {
                                 // Six-dot grip.
                                 let dot = Color32::from_gray(150);
@@ -302,6 +305,15 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                             } else {
                                 response
                             };
+                            if response.clicked() {
+                                let toggle = ui.ctx().input(|input| {
+                                    input.modifiers.shift || input.modifiers.command
+                                });
+                                msgs.push(Msg::SelectBlock {
+                                    id: b.id,
+                                    toggle,
+                                });
+                            }
                             if response.dragged() {
                                 interacted = true;
                                 if !suppress_block_drag {
@@ -847,6 +859,21 @@ fn draw_example_frames(
                     Vec2::new(frame.width(), title_height),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        let title = ui
+                            .add(
+                                egui::Label::new(&example.label)
+                                    .sense(Sense::click_and_drag()),
+                            )
+                            .on_hover_text(&hint)
+                            .on_hover_text("Drag to move the frame with its members");
+                        if title.dragged() {
+                            let screen_delta = ui.ctx().input(|input| input.pointer.delta());
+                            let world_delta = screen_delta / camera.zoom;
+                            msgs.push(Msg::MoveExample {
+                                example_id: example.id.clone(),
+                                delta: world_delta,
+                            });
+                        }
                         let delete = ui
                             .small_button("Delete frame…")
                             .on_hover_text(&hint)

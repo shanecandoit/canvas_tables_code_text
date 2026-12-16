@@ -1,8 +1,8 @@
 version: 1
 title: Untitled
 viewport:
-  pan_x: 274
-  pan_y: -2193
+  pan_x: 226
+  pan_y: -1532
   zoom: 1.0
 blocks:
 - id: 1

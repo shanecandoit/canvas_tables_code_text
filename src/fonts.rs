@@ -65,6 +65,7 @@ mod tests {
             include_str!("../lua/blocks.lua"),
             include_str!("../lua/dataflow.lua"),
             include_str!("../lua/examples.lua"),
+            include_str!("../lua/bridge.lua"),
         ];
         let missing: Vec<char> = sources
             .iter()

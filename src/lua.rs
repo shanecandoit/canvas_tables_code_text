@@ -419,13 +419,93 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("role", role.as_str())?;
         }
         Msg::NewExample => table.set("type", "new_example")?,
-        Msg::MakeExample { member_ids } => {
+        Msg::MakeExample {
+            member_ids,
+            ask_roles,
+        } => {
             table.set("type", "make_example")?;
             let ids = lua.create_table()?;
             for (index, id) in member_ids.iter().enumerate() {
                 ids.set(index + 1, *id)?;
             }
             table.set("member_ids", ids)?;
+            table.set("ask_roles", *ask_roles)?;
+        }
+        Msg::MoveExample { example_id, delta } => {
+            table.set("type", "move_example")?;
+            table.set("example_id", example_id.as_str())?;
+            table.set("dx", delta.x)?;
+            table.set("dy", delta.y)?;
+        }
+        Msg::SelectBlock { id, toggle } => {
+            table.set("type", "select_block")?;
+            table.set("id", *id)?;
+            table.set("toggle", *toggle)?;
+        }
+        Msg::NewBridge { example_id } => {
+            table.set("type", "new_bridge")?;
+            if let Some(example_id) = example_id {
+                table.set("example_id", example_id.as_str())?;
+            }
+        }
+        Msg::AddBridgeStep {
+            bridge_id,
+            after_step,
+        } => {
+            table.set("type", "add_bridge_step")?;
+            table.set("bridge_id", bridge_id.as_str())?;
+            if let Some(after_step) = after_step {
+                table.set("after_step", *after_step)?;
+            }
+        }
+        Msg::RemoveBridgeStep {
+            bridge_id,
+            step_id,
+        } => {
+            table.set("type", "remove_bridge_step")?;
+            table.set("bridge_id", bridge_id.as_str())?;
+            table.set("step_id", *step_id)?;
+        }
+        Msg::MoveBridgeStep {
+            bridge_id,
+            step_id,
+            to_index,
+        } => {
+            table.set("type", "move_bridge_step")?;
+            table.set("bridge_id", bridge_id.as_str())?;
+            table.set("step_id", *step_id)?;
+            table.set("to_index", *to_index)?;
+        }
+        Msg::BridgeSuggestion {
+            bridge_id,
+            suggestion_id,
+        } => {
+            table.set("type", "bridge_suggestion")?;
+            table.set("bridge_id", bridge_id.as_str())?;
+            table.set("suggestion_id", suggestion_id.as_str())?;
+        }
+        Msg::BridgeForm {
+            bridge_id,
+            after_step,
+            kind,
+            fields,
+        } => {
+            table.set("type", "bridge_form")?;
+            table.set("bridge_id", bridge_id.as_str())?;
+            if let Some(after_step) = after_step {
+                table.set("after_step", *after_step)?;
+            }
+            table.set("kind", kind.as_str())?;
+            let value = lua.to_value(fields)?;
+            table.set("fields", value)?;
+        }
+        Msg::SetBridgeAutoRun {
+            bridge_id,
+            enabled,
+        } => {
+            table.set("type", "set_bridge_auto_run")?;
+            table.set("bridge_id", bridge_id.as_str())?;
+            table.set("enabled", *enabled)?;
         }
         Msg::DeleteExample { example_id } => {
             table.set("type", "delete_example")?;

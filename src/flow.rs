@@ -87,17 +87,111 @@ fn title_of(block: &CanvasBlock) -> String {
     }
 }
 
+/// The active bridge shown in Flow, if any.
+fn active_bridge(model: &RenderSnapshot) -> Option<&crate::app::BridgeView> {
+    let index = model.active_bridge?;
+    model.bridges.get(index)
+}
+
+/// Draw one card with its status gutter and role edge, inside a row `side`
+/// points in from the left. Returns the card's screen rect.
+fn render_card(
+    ui: &mut egui::Ui,
+    model: &RenderSnapshot,
+    block: &CanvasBlock,
+    side: f32,
+    column: f32,
+    msgs: &mut Vec<Msg>,
+) -> Rect {
+    let card_id = egui::Id::new(("flow-cell", block.id));
+    let available = ui.available_width();
+    let row = ui.allocate_ui_with_layout(
+        Vec2::new(available, 0.0),
+        Layout::left_to_right(Align::Min),
+        |ui| {
+            ui.add_space(side);
+            let (symbol, color, hint) = status_marker(block);
+            ui.allocate_ui_with_layout(
+                Vec2::new(STATUS_GUTTER, 24.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    if symbol.is_empty() {
+                        return;
+                    }
+                    let marker = ui
+                        .add(egui::Button::new(RichText::new(symbol).color(color)).frame(false))
+                        .on_hover_text(hint);
+                    if marker.clicked() {
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(jump_id(), block.id);
+                        });
+                    }
+                },
+            );
+            let card = egui::Frame::none()
+                .fill(Color32::from_gray(34))
+                .stroke(Stroke::new(1.0_f32, Color32::from_gray(62)))
+                .inner_margin(egui::Margin::symmetric(CARD_MARGIN, 10.0))
+                .show(ui, |ui| {
+                    let inner = column - CARD_MARGIN * 2.0;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.push_id(card_id, |ui| {
+                                ui.set_min_width(inner);
+                                ui.set_max_width(inner);
+                                render_flow_cell(ui, model, block, inner, msgs);
+                            });
+                        },
+                    );
+                })
+                .response
+                .rect;
+            // The role's coloured left edge.
+            let edge = Rect::from_min_size(
+                card.min + Vec2::new(0.0, 3.0),
+                Vec2::new(3.0, (card.height() - 6.0).max(0.0)),
+            );
+            ui.painter().rect_filled(edge, 1.0, role_color(block));
+            card
+        },
+    );
+    row.inner
+}
+
+/// The reading column's width and left margin for a ui of `available` width.
+fn column_metrics(available: f32) -> (f32, f32) {
+    let column = (available - STATUS_GUTTER * 2.0).clamp(160.0, MAX_COLUMN);
+    let used = STATUS_GUTTER + column + 12.0;
+    let side = ((available - used) * 0.5).max(0.0);
+    (column, side)
+}
+
 pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
     child.set_clip_rect(rect);
+    if let Some(bridge) = active_bridge(model) {
+        render_bridge(&mut child, rect, model, bridge, msgs);
+    } else {
+        render_column(&mut child, rect, model, &model.flow_order, msgs);
+    }
+}
+
+/// The ordinary dependency-ordered column.
+fn render_column(
+    child: &mut egui::Ui,
+    _rect: Rect,
+    model: &RenderSnapshot,
+    order: &[u64],
+    msgs: &mut Vec<Msg>,
+) {
     egui::ScrollArea::vertical()
-        .id_salt(("flow-scroll", model.flow_order.len()))
+        .id_salt(("flow-scroll", order.len()))
         .auto_shrink([false, false])
-        .show(&mut child, |ui| {
+        .show(child, |ui| {
             let available = ui.available_width();
-            let column = (available - STATUS_GUTTER * 2.0).clamp(160.0, MAX_COLUMN);
-            let used = STATUS_GUTTER + column + 12.0;
-            let side = ((available - used) * 0.5).max(0.0);
+            let (column, side) = column_metrics(available);
             let mut cards = HashMap::new();
             let mut positions = HashMap::new();
             let blocks: HashMap<u64, &CanvasBlock> = model
@@ -108,68 +202,12 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                 .collect();
             let jump = ui.ctx().data(|data| data.get_temp::<u64>(jump_id()));
             ui.add_space(CELL_GAP * 0.5);
-            for id in &model.flow_order {
+            for id in order {
                 let Some(block) = blocks.get(id).copied() else {
                     continue;
                 };
                 positions.insert(*id, positions.len());
-                let card_id = egui::Id::new(("flow-cell", block.id));
-                let row = ui.allocate_ui_with_layout(
-                    Vec2::new(available, 0.0),
-                    Layout::left_to_right(Align::Min),
-                    |ui| {
-                        ui.add_space(side);
-                        let (symbol, color, hint) = status_marker(block);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(STATUS_GUTTER, 24.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                if symbol.is_empty() {
-                                    return;
-                                }
-                                let marker = ui
-                                    .add(
-                                        egui::Button::new(RichText::new(symbol).color(color))
-                                            .frame(false),
-                                    )
-                                    .on_hover_text(hint);
-                                if marker.clicked() {
-                                    ui.ctx().data_mut(|data| {
-                                        data.insert_temp(jump_id(), block.id);
-                                    });
-                                }
-                            },
-                        );
-                        let card = egui::Frame::none()
-                            .fill(Color32::from_gray(34))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_gray(62)))
-                            .inner_margin(egui::Margin::symmetric(CARD_MARGIN, 10.0))
-                            .show(ui, |ui| {
-                                let inner = column - CARD_MARGIN * 2.0;
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(inner, 0.0),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        ui.push_id(card_id, |ui| {
-                                            ui.set_min_width(inner);
-                                            ui.set_max_width(inner);
-                                            render_flow_cell(ui, model, block, inner, msgs);
-                                        });
-                                    },
-                                );
-                            })
-                            .response
-                            .rect;
-                        // The role's coloured left edge.
-                        let edge = Rect::from_min_size(
-                            card.min + Vec2::new(0.0, 3.0),
-                            Vec2::new(3.0, (card.height() - 6.0).max(0.0)),
-                        );
-                        ui.painter().rect_filled(edge, 1.0, role_color(block));
-                        card
-                    },
-                );
-                let card_rect = row.inner;
+                let card_rect = render_card(ui, model, block, side, column, msgs);
                 cards.insert(*id, card_rect);
                 if jump == Some(block.id) {
                     ui.scroll_to_rect(card_rect.expand2(Vec2::new(0.0, 48.0)), Some(Align::Center));
@@ -191,6 +229,638 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                 draw_connections(ui, model, &cards, &positions, active);
             }
         });
+}
+
+/// The bridge page: the Have tables pinned at the top, the steps in the
+/// middle with their inline results and + Add step controls, and the Want
+/// with the goal bar and suggestions pinned at the bottom.
+fn render_bridge(
+    child: &mut egui::Ui,
+    rect: Rect,
+    model: &RenderSnapshot,
+    bridge: &crate::app::BridgeView,
+    msgs: &mut Vec<Msg>,
+) {
+    let blocks: HashMap<u64, &CanvasBlock> = model
+        .blocks
+        .iter()
+        .filter(|b| !b.hidden)
+        .map(|b| (b.id, b))
+        .collect();
+
+    // Top: title, explicit pairing, and the pinned Have tables.
+    egui::TopBottomPanel::top(egui::Id::new("bridge-have"))
+        .frame(
+            egui::Frame::none()
+                .fill(Color32::from_gray(28))
+                .inner_margin(egui::Margin::symmetric(0.0, 8.0)),
+        )
+        .show_inside(child, |ui| {
+            let available = ui.available_width();
+            let (column, side) = column_metrics(available);
+            ui.allocate_ui_with_layout(
+                Vec2::new(available, 0.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space(side + STATUS_GUTTER);
+                    ui.label(RichText::new(&bridge.title).strong().size(15.0));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(&bridge.paired_label)
+                            .small()
+                            .color(MUTED_COLOR),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut auto_run = bridge.auto_run;
+                        if ui
+                            .checkbox(&mut auto_run, RichText::new("Auto-run steps").small())
+                            .on_hover_text(
+                                "After a step is committed, run the steps after it (committed code only, cached)",
+                            )
+                            .changed()
+                        {
+                            msgs.push(Msg::SetBridgeAutoRun {
+                                bridge_id: bridge.id.clone(),
+                                enabled: auto_run,
+                            });
+                        }
+                    });
+                },
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Starting data")
+                    .small()
+                    .strong()
+                    .color(MUTED_COLOR),
+            );
+            if bridge.have_ids.is_empty() {
+                ui.label(
+                    RichText::new("No Have tables yet. Add a have table to the Example.")
+                        .small()
+                        .color(WARN_COLOR),
+                );
+            }
+            for id in &bridge.have_ids {
+                if let Some(block) = blocks.get(id).copied() {
+                    render_card(ui, model, block, side, column, msgs);
+                    ui.add_space(6.0);
+                }
+            }
+        });
+
+    // Bottom: the pinned Want, the goal bar and next-step suggestions.
+    egui::TopBottomPanel::bottom(egui::Id::new("bridge-goal"))
+        .frame(
+            egui::Frame::none()
+                .fill(Color32::from_gray(28))
+                .inner_margin(egui::Margin::symmetric(0.0, 8.0)),
+        )
+        .show_inside(child, |ui| {
+            let available = ui.available_width();
+            let (column, side) = column_metrics(available);
+            ui.allocate_ui_with_layout(
+                Vec2::new(available, 0.0),
+                Layout::left_to_right(Align::Min),
+                |ui| {
+                    ui.add_space(side + STATUS_GUTTER);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(column, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.label(
+                                RichText::new("Expected result")
+                                    .small()
+                                    .strong()
+                                    .color(MUTED_COLOR),
+                            );
+                            if let Some(want) = bridge.want_id.and_then(|id| blocks.get(&id).copied()) {
+                                render_goal_card(ui, model, want, column, msgs);
+                            } else {
+                                ui.label(
+                                    RichText::new(
+                                        "No Want table yet. Add a want table to the Example so the bridge can compare.",
+                                    )
+                                    .small()
+                                    .color(WARN_COLOR),
+                                );
+                            }
+                            if let Some(goal) = &bridge.goal {
+                                let color = tone_color(goal.tone);
+                                let response = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&goal.text).strong().color(color),
+                                    ),
+                                );
+                                if let Some(hint) = &goal.hint {
+                                    response.on_hover_text(hint);
+                                }
+                            }
+                            if !bridge.suggestions.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("Try:")
+                                            .small()
+                                            .color(MUTED_COLOR),
+                                    );
+                                    for suggestion in &bridge.suggestions {
+                                        let button = ui
+                                            .add(egui::Button::new(
+                                                RichText::new(&suggestion.text).small(),
+                                            ))
+                                            .on_hover_text(&suggestion.hint)
+                                            .on_hover_text(
+                                                "Adds a step with plain Starlark you can edit",
+                                            );
+                                        if button.clicked() {
+                                            msgs.push(Msg::BridgeSuggestion {
+                                                bridge_id: bridge.id.clone(),
+                                                suggestion_id: suggestion.id.clone(),
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                        },
+                    );
+                },
+            );
+        });
+
+    // Middle: the steps and their inline results.
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none())
+        .show_inside(child, |ui| {
+            let _ = rect;
+            egui::ScrollArea::vertical()
+                .id_salt(("bridge-scroll", bridge.step_ids.len()))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let available = ui.available_width();
+                    let (column, side) = column_metrics(available);
+                    let jump = ui.ctx().data(|data| data.get_temp::<u64>(jump_id()));
+                    ui.add_space(CELL_GAP * 0.5);
+                    add_step_row(ui, model, bridge, side, column, None, msgs);
+                    let mut step_index = 0usize;
+                    for id in &model.flow_order {
+                        let Some(block) = blocks.get(id).copied() else {
+                            continue;
+                        };
+                        let is_step = bridge.step_ids.contains(id);
+                        let is_want = bridge.want_id == Some(*id);
+                        if is_want || bridge.have_ids.contains(id) {
+                            continue;
+                        }
+                        if is_step {
+                            step_index += 1;
+                        }
+                        let card_rect = render_card(ui, model, block, side, column, msgs);
+                        if jump == Some(block.id) {
+                            ui.scroll_to_rect(
+                                card_rect.expand2(Vec2::new(0.0, 48.0)),
+                                Some(Align::Center),
+                            );
+                        }
+                        if is_step {
+                            let step = step_index;
+                            let chip = bridge
+                                .step_chips
+                                .get(&block.id.to_string())
+                                .cloned();
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(available, 0.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add_space(side + STATUS_GUTTER);
+                                    if let Some(chip) = &chip {
+                                        chip_label(ui, chip);
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .small_button("Remove")
+                                            .on_hover_text(
+                                                "Remove this step from the bridge; its block stays on the Canvas",
+                                            )
+                                            .clicked()
+                                        {
+                                            msgs.push(Msg::RemoveBridgeStep {
+                                                bridge_id: bridge.id.clone(),
+                                                step_id: block.id,
+                                            });
+                                        }
+                                        if step < bridge.step_ids.len()
+                                            && ui
+                                                .small_button("↓")
+                                                .on_hover_text("Move this step later")
+                                                .clicked()
+                                        {
+                                            msgs.push(Msg::MoveBridgeStep {
+                                                bridge_id: bridge.id.clone(),
+                                                step_id: block.id,
+                                                to_index: step + 1,
+                                            });
+                                        }
+                                        if step > 1
+                                            && ui
+                                                .small_button("↑")
+                                                .on_hover_text("Move this step earlier")
+                                                .clicked()
+                                        {
+                                            msgs.push(Msg::MoveBridgeStep {
+                                                bridge_id: bridge.id.clone(),
+                                                step_id: block.id,
+                                                to_index: step - 1,
+                                            });
+                                        }
+                                    });
+                                },
+                            );
+                            ui.add_space(4.0);
+                            add_step_row(ui, model, bridge, side, column, Some(block.id), msgs);
+                        }
+                        ui.add_space(CELL_GAP);
+                    }
+                    if jump.is_some() {
+                        ui.ctx().data_mut(|data| {
+                            data.remove::<u64>(jump_id());
+                        });
+                    }
+                    ui.add_space(CELL_GAP);
+                });
+        });
+
+    render_form_dialog(child.ctx(), model, bridge, msgs);
+}
+
+fn chip_label(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::none()
+        .fill(Color32::from_gray(52))
+        .rounding(4.0)
+        .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().color(Color32::from_gray(200)));
+        });
+}
+
+/// A row with the `+ Add step` menu (code step or one of the form steps).
+fn add_step_row(
+    ui: &mut egui::Ui,
+    _model: &RenderSnapshot,
+    bridge: &crate::app::BridgeView,
+    side: f32,
+    column: f32,
+    after_step: Option<u64>,
+    msgs: &mut Vec<Msg>,
+) {
+    let available = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(available, 0.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add_space(side + STATUS_GUTTER);
+            ui.allocate_ui_with_layout(
+                Vec2::new(column, 0.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.menu_button("+ Add step", |ui| {
+                        if ui
+                            .button("Code step")
+                            .on_hover_text("An empty Code step; write Starlark yourself")
+                            .clicked()
+                        {
+                            msgs.push(Msg::AddBridgeStep {
+                                bridge_id: bridge.id.clone(),
+                                after_step,
+                            });
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        for form in [
+                            ("filter", "Keep rows where…", "Filter the rows by a column test"),
+                            ("add_column", "Add column = expression", "Copy the rows and add a worked-out column"),
+                            ("choose_columns", "Choose and rename columns", "Keep only some columns, in order"),
+                            ("group_sum", "Group and sum", "One row per value of a text column, adding up a number column"),
+                            ("join", "Join with another table", "Add columns from a second table whose key matches"),
+                            ("sort", "Sort", "Order the rows by a column"),
+                        ] {
+                            if ui
+                                .button(form.1)
+                                .on_hover_text(form.2)
+                                .clicked()
+                            {
+                                open_form_dialog(ui.ctx(), form.0, after_step);
+                                ui.close_menu();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Insert a step here; it reads the step above (or the Have tables)");
+                },
+            );
+        },
+    );
+    ui.add_space(4.0);
+}
+
+/// The Want card in the bottom panel: its preview without the edit/run
+/// controls, so the pinned result stays compact.
+fn render_goal_card(
+    ui: &mut egui::Ui,
+    _model: &RenderSnapshot,
+    block: &CanvasBlock,
+    column: f32,
+    msgs: &mut Vec<Msg>,
+) {
+    let inner = column - CARD_MARGIN * 2.0;
+    egui::Frame::none()
+        .fill(Color32::from_gray(34))
+        .stroke(Stroke::new(1.0_f32, Color32::from_gray(62)))
+        .inner_margin(egui::Margin::symmetric(CARD_MARGIN, 8.0))
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.push_id(egui::Id::new(("bridge-want", block.id)), |ui| {
+                        ui.set_min_width(inner);
+                        ui.set_max_width(inner);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(title_of(block)).strong())
+                                    .truncate(),
+                            );
+                            if let Some(badge) = &block.badge {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&badge.text)
+                                            .small()
+                                            .color(tone_color(badge.tone)),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(
+                                    badge.hint.as_deref().unwrap_or(&badge.text),
+                                );
+                            }
+                        });
+                        if let BlockContent::Table(table) = &block.content {
+                            let total = table.rows.len();
+                            let shown = table.rows.iter().take(TABLE_PREVIEW_ROWS).cloned().collect();
+                            let preview = BlockContent::Table(TableData {
+                                columns: table.columns.clone(),
+                                rows: shown,
+                            });
+                            let height = 22.0 * (preview_rows(&preview) as f32 + 1.0) + 4.0;
+                            render_block_content(
+                                ui,
+                                block,
+                                &preview,
+                                false,
+                                Vec2::new(inner, height),
+                                msgs,
+                            );
+                            if total > TABLE_PREVIEW_ROWS {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Showing {TABLE_PREVIEW_ROWS} of {total} rows"
+                                    ))
+                                    .small()
+                                    .color(MUTED_COLOR),
+                                );
+                            }
+                        }
+                    });
+                },
+            );
+        });
+}
+
+fn preview_rows(content: &BlockContent) -> usize {
+    match content {
+        BlockContent::Table(table) => table.rows.len(),
+        _ => 0,
+    }
+}
+
+/// A small dialog that fills in a chosen form step and inserts it.
+#[derive(Clone)]
+struct FormDialog {
+    kind: String,
+    after_step: Option<u64>,
+    column: String,
+    value: String,
+    op: String,
+    expression: String,
+    descending: bool,
+    columns: Vec<(String, bool)>,
+    did_init: bool,
+}
+
+fn form_dialog_id() -> egui::Id {
+    egui::Id::new("bridge-form-dialog")
+}
+
+fn render_form_dialog(
+    ctx: &egui::Context,
+    model: &RenderSnapshot,
+    bridge: &crate::app::BridgeView,
+    msgs: &mut Vec<Msg>,
+) {
+    let Some(mut dialog) = ctx.data(|data| data.get_temp::<FormDialog>(form_dialog_id())) else {
+        return;
+    };
+    if !dialog.did_init {
+        let columns = default_columns(model, bridge, dialog.after_step);
+        dialog.column = columns.first().cloned().unwrap_or_default();
+        dialog.columns = columns.iter().map(|name| (name.clone(), true)).collect();
+        dialog.op = "==".to_owned();
+        dialog.value = "1".to_owned();
+        dialog.did_init = true;
+    }
+    let mut open = true;
+    let mut insert = false;
+    let mut cancel = false;
+    fn close_dialog(ctx: &egui::Context) {
+        ctx.data_mut(|data| data.remove::<FormDialog>(form_dialog_id()));
+    }
+    egui::Window::new("Form step")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            let names = dialog
+                .columns
+                .iter()
+                .filter(|(_, _)| true)
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>();
+            match dialog.kind.as_str() {
+                "filter" | "keep_rows" => {
+                    ui.label("Keep rows where");
+                    egui::ComboBox::from_id_salt("form-column")
+                        .selected_text(dialog.column.clone())
+                        .show_ui(ui, |ui| {
+                            for name in &names {
+                                ui.selectable_value(&mut dialog.column, name.clone(), name);
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("form-op")
+                        .selected_text(dialog.op.clone())
+                        .show_ui(ui, |ui| {
+                            for op in ["==", "!=", ">", ">=", "<", "<="] {
+                                ui.selectable_value(&mut dialog.op, op.to_owned(), op);
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        ui.label("value");
+                        ui.text_edit_singleline(&mut dialog.value);
+                    });
+                }
+                "add_column" => {
+                    ui.horizontal(|ui| {
+                        ui.label("column name");
+                        ui.text_edit_singleline(&mut dialog.column);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("expression");
+                        ui.text_edit_singleline(&mut dialog.expression);
+                    });
+                    ui.label(
+                        RichText::new("Leave empty to pick a default expression.")
+                            .small()
+                            .color(MUTED_COLOR),
+                    );
+                }
+                "choose_columns" => {
+                    ui.label("Keep these columns, in order:");
+                    for (name, checked) in dialog.columns.iter_mut() {
+                        ui.checkbox(checked, name.as_str());
+                    }
+                }
+                "group_sum" => {
+                    ui.label("Group by");
+                    egui::ComboBox::from_id_salt("form-group-key")
+                        .selected_text(dialog.column.clone())
+                        .show_ui(ui, |ui| {
+                            for name in &names {
+                                ui.selectable_value(&mut dialog.column, name.clone(), name);
+                            }
+                        });
+                    ui.label(
+                        RichText::new("The first number column is summed.")
+                            .small()
+                            .color(MUTED_COLOR),
+                    );
+                }
+                "sort" => {
+                    ui.label("Sort by");
+                    egui::ComboBox::from_id_salt("form-sort")
+                        .selected_text(dialog.column.clone())
+                        .show_ui(ui, |ui| {
+                            for name in &names {
+                                ui.selectable_value(&mut dialog.column, name.clone(), name);
+                            }
+                        });
+                    ui.checkbox(&mut dialog.descending, "Descending");
+                }
+                "join" => {
+                    ui.label("Join with the second connected table, matching columns by name.");
+                }
+                _ => {}
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Insert step").clicked() {
+                    insert = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    if insert {
+        let fields = match dialog.kind.as_str() {
+            "filter" | "keep_rows" => serde_json::json!({
+                "column": dialog.column, "op": dialog.op, "value": dialog.value
+            }),
+            "add_column" => serde_json::json!({
+                "column": dialog.column, "expression": dialog.expression
+            }),
+            "choose_columns" => serde_json::json!({
+                "columns": dialog.columns.iter().filter(|(_, on)| *on).map(|(name, _)| name.clone()).collect::<Vec<_>>()
+            }),
+            "group_sum" => serde_json::json!({ "key": dialog.column }),
+            "sort" => serde_json::json!({ "column": dialog.column, "descending": dialog.descending }),
+            _ => serde_json::json!({}),
+        };
+        let kind = match dialog.kind.as_str() {
+            "keep_rows" => "filter".to_owned(),
+            other => other.to_owned(),
+        };
+        msgs.push(Msg::BridgeForm {
+            bridge_id: bridge.id.clone(),
+            after_step: dialog.after_step,
+            kind,
+            fields,
+        });
+        close_dialog(ctx);
+    } else if !open || cancel {
+        close_dialog(ctx);
+    } else {
+        ctx.data_mut(|data| data.insert_temp(form_dialog_id(), dialog));
+    }
+}
+
+/// Columns of the table a new step would read: the previous step's result,
+/// or the first Have table.
+fn default_columns(
+    model: &RenderSnapshot,
+    bridge: &crate::app::BridgeView,
+    after_step: Option<u64>,
+) -> Vec<String> {
+    let source = after_step
+        .and_then(|step| {
+            model
+                .arrows
+                .iter()
+                .filter(|arrow| arrow.from == step && arrow.binding == "result")
+                .find_map(|arrow| model.blocks.iter().find(|b| b.id == arrow.to))
+        })
+        .or_else(|| {
+            bridge
+                .have_ids
+                .first()
+                .and_then(|id| model.blocks.iter().find(|b| b.id == *id))
+        });
+    match source.map(|block| &block.content) {
+        Some(BlockContent::Table(table)) => table.columns.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Open the form dialog for `kind`; the caller fills fields by messaging
+/// with defaults when the dialog is dismissed without a choice.
+fn open_form_dialog(
+    ctx: &egui::Context,
+    kind: &str,
+    after_step: Option<u64>,
+) {
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            form_dialog_id(),
+            FormDialog {
+                kind: kind.to_owned(),
+                after_step,
+                column: String::new(),
+                value: "1".to_owned(),
+                op: "==".to_owned(),
+                expression: String::new(),
+                descending: false,
+                columns: Vec::new(),
+                did_init: false,
+            },
+        );
+    });
 }
 
 fn chip(ui: &mut egui::Ui, text: &str) {

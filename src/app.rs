@@ -202,6 +202,69 @@ pub struct RenderSnapshot {
     pub can_undo_delete: bool,
     /// Example frames drawn behind their member blocks.
     pub examples: Vec<ExampleFrame>,
+    /// Bridges (an Example plus ordered Code steps), with their goal and
+    /// suggestions computed in Lua. The Flow view renders a bridge page
+    /// when `flow_mode` is on and there is one.
+    pub bridges: Vec<BridgeView>,
+    /// Index (0-based) of the active bridge in Flow, when there is one.
+    pub active_bridge: Option<usize>,
+    /// Tables whose role the person still needs to pick after "Make example".
+    pub role_question: Option<RoleQuestion>,
+    /// Blocks selected on the Canvas (Shift+Click toggles).
+    pub selection: Vec<u64>,
+}
+
+/// One bridge in the render snapshot. All text and numbers are Lua's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BridgeView {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub example: String,
+    #[serde(default)]
+    pub have_ids: Vec<u64>,
+    #[serde(default)]
+    pub step_ids: Vec<u64>,
+    #[serde(default)]
+    pub want_id: Option<u64>,
+    /// Per-step progress chips, keyed by step block id as a string.
+    #[serde(default)]
+    pub step_chips: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub goal: Option<Badge>,
+    #[serde(default)]
+    pub paired_label: String,
+    #[serde(default)]
+    pub suggestions: Vec<BridgeSuggestion>,
+    #[serde(default = "default_true")]
+    pub auto_run: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A next-step suggestion from the diff, in plain words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BridgeSuggestion {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub fields: serde_json::Value,
+}
+
+/// Tables waiting for a role after "Make example".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoleQuestion {
+    #[serde(default)]
+    pub example_id: String,
+    #[serde(default)]
+    pub table_ids: Vec<u64>,
 }
 
 /// One Example frame in the render snapshot. `members` are block ids;
@@ -253,6 +316,14 @@ pub(crate) struct LuaDocument {
     pub can_undo_delete: bool,
     #[serde(default)]
     pub examples: Vec<ExampleFrame>,
+    #[serde(default)]
+    pub bridges: Vec<BridgeView>,
+    #[serde(default)]
+    pub active_bridge: Option<usize>,
+    #[serde(default)]
+    pub role_question: Option<RoleQuestion>,
+    #[serde(default)]
+    pub selection: Vec<u64>,
 }
 
 fn default_ui_scale() -> f32 {
@@ -329,8 +400,59 @@ pub enum Msg {
     /// Add an Example frame with one empty have table, want table and note.
     NewExample,
     /// Wrap the given blocks (tables and notes) in a new Example frame.
+    /// With `ask_roles`, tables still on the default role are asked for a
+    /// have/want role instead of silently becoming `have`.
     MakeExample {
         member_ids: Vec<u64>,
+        ask_roles: bool,
+    },
+    /// Move an Example frame; its member blocks move with it.
+    MoveExample {
+        example_id: String,
+        delta: Vec2,
+    },
+    /// Select a block, or toggle it in the selection (Shift+Click).
+    SelectBlock {
+        id: u64,
+        toggle: bool,
+    },
+    /// Start a bridge: pick an existing Example or create a new one with one
+    /// empty step.
+    NewBridge {
+        example_id: Option<String>,
+    },
+    /// Insert a code step, optionally after another step.
+    AddBridgeStep {
+        bridge_id: String,
+        after_step: Option<u64>,
+    },
+    /// Remove a step from a bridge (its block stays on the Canvas).
+    RemoveBridgeStep {
+        bridge_id: String,
+        step_id: u64,
+    },
+    /// Move a step to a new 1-based position in the chain.
+    MoveBridgeStep {
+        bridge_id: String,
+        step_id: u64,
+        to_index: usize,
+    },
+    /// Insert a suggested next step (code written from the snippet library).
+    BridgeSuggestion {
+        bridge_id: String,
+        suggestion_id: String,
+    },
+    /// Insert a form step: `kind` and `fields` shape the Starlark.
+    BridgeForm {
+        bridge_id: String,
+        after_step: Option<u64>,
+        kind: String,
+        fields: serde_json::Value,
+    },
+    /// Turn the bridge's automatic run of later steps on or off.
+    SetBridgeAutoRun {
+        bridge_id: String,
+        enabled: bool,
     },
     /// Remove an Example frame; its member blocks are kept.
     DeleteExample {
@@ -421,6 +543,15 @@ impl Msg {
             Self::SetRole { .. } => "set_role",
             Self::NewExample => "new_example",
             Self::MakeExample { .. } => "make_example",
+            Self::MoveExample { .. } => "move_example",
+            Self::SelectBlock { .. } => "select_block",
+            Self::NewBridge { .. } => "new_bridge",
+            Self::AddBridgeStep { .. } => "add_bridge_step",
+            Self::RemoveBridgeStep { .. } => "remove_bridge_step",
+            Self::MoveBridgeStep { .. } => "move_bridge_step",
+            Self::BridgeSuggestion { .. } => "bridge_suggestion",
+            Self::BridgeForm { .. } => "bridge_form",
+            Self::SetBridgeAutoRun { .. } => "set_bridge_auto_run",
             Self::DeleteExample { .. } => "delete_example",
             Self::FitAll { .. } => "fit_all",
             Self::ActualSize { .. } => "actual_size",
@@ -530,6 +661,12 @@ impl RenderSnapshot {
             flow_order: document.flow_order,
             can_undo_delete: document.can_undo_delete,
             examples: document.examples,
+            bridges: document.bridges,
+            active_bridge: document
+                .active_bridge
+                .and_then(|index| index.checked_sub(1)),
+            role_question: document.role_question,
+            selection: document.selection,
         }
     }
 }

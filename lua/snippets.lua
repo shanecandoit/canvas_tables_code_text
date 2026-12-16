@@ -325,6 +325,255 @@ local STARTERS = {
     },
 }
 
+-- Form steps: the common operations as small forms. Each writes plain
+-- Starlark from the connected inputs; `fields` carries what the form chose
+-- (a column name, a condition, a list of columns). Return nil and a reason
+-- when the operation cannot be written yet.
+
+local function column_of(input, wanted)
+    for index, name in ipairs(input.columns) do
+        if name == wanted then
+            return index
+        end
+    end
+    return nil
+end
+
+local function form_filter(context, fields)
+    local input = context.inputs[1]
+    if not input then return nil, "Connect a table first." end
+    local column = fields.column
+    if not column or column == "" then
+        column = input.columns[1]
+    end
+    if not column then return nil, "The table has no columns yet." end
+    local op = fields.op or "=="
+    local value = fields.value
+    if value == nil or value == "" then
+        value = "1"
+    end
+    local literal
+    if type(value) == "number" or is_number(tostring(value)) then
+        literal = tostring(tonumber(value))
+    else
+        literal = quote(tostring(value))
+    end
+    local test = string.format("row[%s] %s %s", quote(column), op, literal)
+    return program {
+        "def transform(inputs):",
+        "    source = inputs." .. input.binding,
+        "    rows = []",
+        "    for row in source.rows:",
+        "        if " .. test .. ":",
+        "            rows.append([row[name] for name in source.columns])",
+        "    return table(columns=source.columns, rows=rows)",
+    }
+end
+
+local function form_add_column(context, fields)
+    local input = context.inputs[1]
+    if not input then return nil, "Connect a table first." end
+    local column = fields.column
+    if not column or column == "" then
+        column = new_column_name(input.columns, "new_column")
+    end
+    local expression = fields.expression
+    if not expression or expression == "" then
+        local a, b = input.numbers[1], input.numbers[2]
+        if a and b then
+            expression = string.format("row[%s] * row[%s]", quote(a), quote(b))
+        elseif a then
+            expression = string.format("row[%s] * 2", quote(a))
+        else
+            expression = string.format("len(str(row[%s]))", quote(input.columns[1] or "column_1"))
+        end
+    end
+    return program {
+        "def transform(inputs):",
+        "    source = inputs." .. input.binding,
+        "    rows = []",
+        "    for row in source.rows:",
+        "        value = " .. expression,
+        "        rows.append([row[name] for name in source.columns] + [value])",
+        "    return table(columns=source.columns + [" .. quote(column) .. "], rows=rows)",
+    }
+end
+
+local function form_choose_columns(context, fields)
+    local input = context.inputs[1]
+    if not input then return nil, "Connect a table first." end
+    local columns = fields.columns
+    if not columns or #columns == 0 then
+        columns = input.columns
+    end
+    local renames = fields.renames or {}
+    local header, reads, wanted = {}, {}, {}
+    for _, name in ipairs(columns) do
+        if not wanted[name] then
+            wanted[name] = true
+            table.insert(header, quote(renames[name] or name))
+            table.insert(reads, "row[" .. quote(name) .. "]")
+        end
+    end
+    if #header == 0 then return nil, "Pick at least one column." end
+    return program {
+        "def transform(inputs):",
+        "    source = inputs." .. input.binding,
+        "    rows = []",
+        "    for row in source.rows:",
+        "        rows.append([" .. table.concat(reads, ", ") .. "])",
+        "    return table(columns=[" .. table.concat(header, ", ") .. "], rows=rows)",
+    }
+end
+
+local function form_group_sum(context, fields)
+    local input = context.inputs[1]
+    if not input then return nil, "Connect a table first." end
+    local key = fields.key
+    if not key or key == "" then
+        key = input.texts[1] or input.columns[1]
+    end
+    if not key then return nil, "The table has no columns yet." end
+    local amount = fields.column
+    if not amount or amount == "" then
+        amount = input.numbers[1]
+        if amount == key then amount = input.numbers[2] end
+    end
+    local skip, add, total
+    if amount then
+        skip = string.format("        if key == None or row[%s] == None:", quote(amount))
+        add = "row[" .. quote(amount) .. "]"
+        total = fields.name or (amount .. "_total")
+    else
+        skip = "        if key == None:"
+        add = "1"
+        total = fields.name or "count"
+    end
+    total = new_column_name({ key }, total)
+    return program {
+        "def transform(inputs):",
+        "    totals = {}",
+        "    for row in inputs." .. input.binding .. ".rows:",
+        "        key = row[" .. quote(key) .. "]",
+        skip,
+        "            continue",
+        "        totals[key] = totals.get(key, 0) + " .. add,
+        "    rows = [[key, totals[key]] for key in sorted(totals)]",
+        "    return table(columns=[" .. quote(key) .. ", " .. quote(total) .. "], rows=rows)",
+    }
+end
+
+local function form_join(context, fields)
+    local picked = pick_inputs(context, 2)
+    local left, right = picked[1], picked[2]
+    if left.placeholder or right.placeholder then
+        return nil, "Connect two tables to join."
+    end
+    local left_key, right_key = fields.left_key, fields.right_key
+    if not left_key or left_key == "" then
+        for _, name in ipairs(left.columns) do
+            for _, other in ipairs(right.columns) do
+                if name == other then
+                    left_key, right_key = name, other
+                    break
+                end
+            end
+            if left_key then break end
+        end
+        left_key = left_key or left.columns[1]
+        right_key = right_key or right.columns[1]
+    end
+    if not right_key or right_key == "" then right_key = right.columns[1] end
+    return program {
+        "def transform(inputs):",
+        "    left = inputs." .. left.binding,
+        "    right = inputs." .. right.binding,
+        "    by_key = {}",
+        "    for row in right.rows:",
+        "        by_key[row[" .. quote(right_key) .. "]] = row",
+        "    extra = [name for name in right.columns if name not in left.columns]",
+        "    rows = []",
+        "    for row in left.rows:",
+        "        partner = by_key.get(row[" .. quote(left_key) .. "])",
+        "        if partner == None:",
+        "            continue",
+        "        rows.append([row[name] for name in left.columns] + [partner[name] for name in extra])",
+        "    return table(columns=left.columns + extra, rows=rows)",
+    }
+end
+
+local function form_sort(context, fields)
+    local input = context.inputs[1]
+    if not input then return nil, "Connect a table first." end
+    local column = fields.column
+    if not column or column == "" then
+        column = input.columns[1]
+    end
+    if not column then return nil, "The table has no columns yet." end
+    local descending = fields.descending
+    return program {
+        "def transform(inputs):",
+        "    source = inputs." .. input.binding,
+        "    rows = sorted(source.rows, key=lambda r: r[" .. quote(column) .. "], reverse="
+            .. (descending and "True" or "False") .. ")",
+        "    return table(columns=source.columns, rows=rows)",
+    }
+end
+
+local FORMS = {
+    keep_rows = form_filter,
+    filter = form_filter,
+    add_column = form_add_column,
+    choose_columns = form_choose_columns,
+    group_sum = form_group_sum,
+    join = form_join,
+    sort = form_sort,
+}
+
+local FORM_TITLES = {
+    keep_rows = "Keep matching rows",
+    filter = "Keep rows where…",
+    add_column = "Add column",
+    choose_columns = "Choose columns",
+    group_sum = "Group and sum",
+    join = "Join with another table",
+    sort = "Sort",
+}
+
+function M.form(kind, context, fields)
+    local build = FORMS[kind]
+    if not build then
+        return nil, "No form called '" .. tostring(kind) .. "'."
+    end
+    return build(context, fields or {})
+end
+
+function M.form_title(kind, fields)
+    fields = fields or {}
+    local title = FORM_TITLES[kind] or kind or "Step"
+    if kind == "add_column" and fields.column and fields.column ~= "" then
+        return "Add column " .. fields.column
+    end
+    if kind == "keep_rows" or kind == "filter" then
+        if fields.column and fields.column ~= "" then
+            return "Keep rows where " .. fields.column .. " " .. (fields.op or "==") .. " "
+                .. tostring(fields.value or "")
+        end
+    end
+    return title
+end
+
+function M.form_menu()
+    return {
+        { id = "filter", name = "Keep rows where…", hint = "Keep the rows a column test accepts" },
+        { id = "add_column", name = "Add column = expression", hint = "Copy the rows and add a worked-out column" },
+        { id = "choose_columns", name = "Choose and rename columns", hint = "Keep only some columns, in order" },
+        { id = "group_sum", name = "Group and sum", hint = "One row per value of a text column, adding up a number column" },
+        { id = "join", name = "Join with another table", hint = "Add columns from a second table whose key matches" },
+        { id = "sort", name = "Sort", hint = "Order the rows by a column" },
+    }
+end
+
 -- The menu entries: { id, name, hint }.
 function M.menu()
     local entries = {}

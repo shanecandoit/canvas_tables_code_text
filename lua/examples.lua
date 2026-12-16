@@ -84,7 +84,10 @@ return function(document, blocks)
 
     -- Make an example from a set of blocks (tables and notes). Tables
     -- without a role get `have`; the frame wraps their bounds with padding.
-    local function make_from_ids(ids)
+    -- With `ask`, tables whose role is still the default `input` are left
+    -- for the person to name (`have` or `want`), and `document.role_question`
+    -- lists them so the view can ask. The frame is created either way.
+    local function make_from_ids(ids, ask)
         local members, tables = {}, {}
         for _, id in ipairs(ids or {}) do
             local block = find_block(id)
@@ -117,15 +120,45 @@ return function(document, blocks)
             height = (max_y - min_y) + TITLE + PAD * 2,
             members = {}, compare = "exact",
         }
+        local unroled = {}
         for _, block in ipairs(members) do
             table.insert(example.members, block.id)
-            if block.kind == "table" and (block.role == "input" or block.role == "note") then
-                block.role = "have"
+            if block.kind == "table" then
+                if block.role == "input" or block.role == "note" then
+                    if ask then
+                        table.insert(unroled, block.id)
+                    else
+                        block.role = "have"
+                    end
+                end
             end
         end
         table.insert(document.examples, example)
-        document.notice = "Example created from " .. #members .. " block(s)."
+        if ask and #unroled > 0 then
+            document.role_question = { example_id = example.id, table_ids = unroled }
+            document.notice = "Example created. Pick a role (have or want) for each table."
+        else
+            document.role_question = nil
+            document.notice = "Example created from " .. #members .. " block(s)."
+        end
         return example
+    end
+
+    -- Move an Example frame; its members move with it. The frame is a group,
+    -- not a region: roles never change when a block is dragged out.
+    local function move(id, dx, dy)
+        local example = find(id)
+        if not example then return false end
+        example.x = example.x + dx
+        example.y = example.y + dy
+        for _, member in ipairs(example.members) do
+            local block = find_block(member)
+            if block then
+                block.x = block.x + dx
+                block.y = block.y + dy
+            end
+        end
+        return true
     end
 
     local function remove(id)
@@ -149,6 +182,21 @@ return function(document, blocks)
     -- What the view shows: the frame label and how many members it has.
     local function refresh()
         prune()
+        -- A role question is for tables that still have the default role.
+        local question = document.role_question
+        if question then
+            local remaining = {}
+            for _, id in ipairs(question.table_ids or {}) do
+                local block = find_block(id)
+                if block and block.kind == "table" and block.role == "input" then
+                    table.insert(remaining, id)
+                end
+            end
+            question.table_ids = remaining
+            if #remaining == 0 then
+                document.role_question = nil
+            end
+        end
         for _, example in ipairs(document.examples) do
             example.label = "Example · " .. example.title
             local has_have, has_want = false, false
@@ -213,6 +261,7 @@ return function(document, blocks)
         find = find,
         create_new = create_new,
         make_from_ids = make_from_ids,
+        move = move,
         remove = remove,
         prune = prune,
         refresh = refresh,
