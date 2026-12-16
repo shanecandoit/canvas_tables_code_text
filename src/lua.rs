@@ -628,13 +628,14 @@ fn content_value(lua: &Lua, content: &BlockContent) -> LuaResult<Table> {
 /// Lua source is stored separately and embedded into the binary at compile time.
 const LUA_APP_SCRIPT: &str = include_str!("../lua/app.lua");
 /// Modules `app.lua` loads with `require`.
-const LUA_MODULES: [(&str, &str); 6] = [
+const LUA_MODULES: [(&str, &str); 7] = [
     ("example", include_str!("../lua/example.lua")),
     ("demo", include_str!("../lua/demo.lua")),
     ("snippets", include_str!("../lua/snippets.lua")),
     ("blocks", include_str!("../lua/blocks.lua")),
     ("dataflow", include_str!("../lua/dataflow.lua")),
     ("examples", include_str!("../lua/examples.lua")),
+    ("bridge", include_str!("../lua/bridge.lua")),
 ];
 
 /// Lua's handle on the object store.

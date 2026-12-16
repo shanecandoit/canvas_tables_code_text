@@ -54,6 +54,7 @@ local make_dataflow = require("dataflow")
 local find_block, commit_content, new_block, add_block, align_blocks, begin_edit
 local reaches, connect_input, mark_downstream_stale, toggle_input, run_code, run_finished, delete_block, undo_delete, take_runs
 local examples
+local bridge
 
 local function plural(count, word)
     if count == 1 then
@@ -393,6 +394,9 @@ local function refresh_view()
     if examples then
         examples.refresh()
     end
+    if bridge then
+        bridge.refresh()
+    end
     for _, block in ipairs(document.blocks) do
         block.label, block.detail = block_label(block)
         if block.kind == "code" then
@@ -535,6 +539,8 @@ function initialize(options)
         deleted_history = {},
         examples = {},
         next_example_id = 1,
+        bridges = {},
+        next_bridge_id = 1,
     }
     local blocks = make_blocks(document, set_run)
     find_block, commit_content, new_block = blocks.find_block, blocks.commit_content, blocks.new_block
@@ -544,6 +550,8 @@ function initialize(options)
     toggle_input, run_code, run_finished = flow.toggle_input, flow.run_code, flow.run_finished
     delete_block, undo_delete, take_runs = flow.delete_block, flow.undo_delete, flow.take_run_requests
     examples = require("examples")(document, blocks)
+    bridge = require("bridge")(document, blocks, examples,
+        { mark_downstream_stale = mark_downstream_stale })
     if options.example then
         build_example()
     end
@@ -567,6 +575,10 @@ local function update_one(message)
         examples.make_from_ids(message.member_ids)
     elseif kind == "delete_example" then
         examples.remove(message.example_id)
+    elseif kind == "new_bridge" then
+        bridge.create(message.example_id)
+    elseif kind == "add_bridge_step" then
+        bridge.add_step(message.bridge_id, message.after_step)
     elseif kind == "set_flow_mode" then
         document.flow_mode = message.enabled
     elseif kind == "set_technical" then
@@ -793,6 +805,7 @@ function workspace_manifest()
         })
     end
     result.examples = examples and examples.export() or {}
+    result.bridges = bridge and bridge.export() or {}
     return result
 end
 
@@ -832,6 +845,9 @@ function restore_workspace(saved)
     end
     if examples then
         examples.restore(saved.examples, ids)
+    end
+    if bridge then
+        bridge.restore(saved.bridges, ids)
     end
     refresh_view()
 end
