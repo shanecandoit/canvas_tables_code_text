@@ -17,6 +17,8 @@ pub mod store;
 pub mod table_diff;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod stress_tests;
 pub mod view;
 pub mod watchdog;
 pub mod workspace;

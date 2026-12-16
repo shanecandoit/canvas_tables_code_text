@@ -464,6 +464,23 @@ mod tests {
     }
 
     #[test]
+    fn revision_changes_only_when_lua_receives_messages_or_results() {
+        let folder = TempWorkspace::new();
+        let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+        let initial = workspace.revision();
+        workspace.apply(&[]).unwrap();
+        workspace.poll().unwrap();
+        assert_eq!(workspace.revision(), initial);
+        workspace.apply(&[Msg::AddBlock(BlockKind::Code)]).unwrap();
+        let added = workspace.revision();
+        assert_ne!(added, initial);
+        workspace.apply(&[Msg::RunCode(1)]).unwrap();
+        let running = workspace.revision();
+        workspace.wait_for_runs(WAIT).unwrap();
+        assert_ne!(workspace.revision(), running);
+    }
+
+    #[test]
     fn resetting_canvas_ignores_results_from_the_previous_document() {
         let folder = TempWorkspace::new();
         let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
