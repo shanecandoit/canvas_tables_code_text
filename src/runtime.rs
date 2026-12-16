@@ -16,6 +16,14 @@ use crate::cas::{BlockKind, BlockPayload, Cas, CasObject, TableCell, TableColumn
 
 const MAX_TICKS: u64 = 500_000;
 const MAX_HEAP_BYTES: usize = 64 * 1024 * 1024;
+/// Transforms are flat pipelines (recursion is rejected before evaluation),
+/// so a shallow stack is plenty and bounds anything the static check misses.
+const MAX_CALL_DEPTH: usize = 64;
+/// Standard Starlark without `load()`: a Code block sees only its inputs.
+const DIALECT: Dialect = Dialect {
+    enable_load: false,
+    ..Dialect::Standard
+};
 
 #[derive(Clone, Debug)]
 #[repr(C)]
@@ -288,9 +296,15 @@ fn assign_targets(
 }
 
 fn evaluate_job(job: &ExecutionJob) -> Result<BTreeMap<String, BlockPayload>, String> {
-    let program = build_program(job)?;
-    let ast = AstModule::parse("transform.star", program, &Dialect::Standard)
+    // Parse and check the user's source on its own first, so syntax errors
+    // and rule violations point at the lines shown in the Code block.
+    let user_ast = AstModule::parse("transform.star", job.source.clone(), &DIALECT)
         .map_err(|error| error.to_string())?;
+    crate::starlark_rules::check_no_recursion(&user_ast)?;
+
+    let program = build_program(job)?;
+    let ast =
+        AstModule::parse("transform.star", program, &DIALECT).map_err(|error| error.to_string())?;
     let mut globals_builder = GlobalsBuilder::standard();
     LibraryExtension::StructType.add(&mut globals_builder);
     LibraryExtension::Map.add(&mut globals_builder);
@@ -300,7 +314,7 @@ fn evaluate_job(job: &ExecutionJob) -> Result<BTreeMap<String, BlockPayload>, St
         let mut evaluator = Evaluator::new(&module);
         evaluator.set_max_tick_count(MAX_TICKS)?;
         evaluator.set_max_heap_size(MAX_HEAP_BYTES)?;
-        evaluator.set_max_callstack_size(256)?;
+        evaluator.set_max_callstack_size(MAX_CALL_DEPTH)?;
         evaluator
             .eval_module(ast, &globals)
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -618,6 +632,26 @@ mod tests {
         );
         let error = evaluate_job(&job).unwrap_err();
         assert!(error.contains("transform.star:3:"), "{error}");
+    }
+
+    #[test]
+    fn recursion_load_and_while_are_rejected_before_running() {
+        let recursive = job_with_source(
+            "def transform(inputs):\n    return table(columns=[], rows=[])\n\ndef loop(n):\n    return loop(n)",
+        );
+        let error = evaluate_job(&recursive).unwrap_err();
+        assert!(error.contains("recursion is not allowed"), "{error}");
+        assert!(error.contains("transform.star:4:"), "{error}");
+
+        let loads = job_with_source(
+            "load(\"other.star\", \"helper\")\ndef transform(inputs):\n    return table(columns=[], rows=[])",
+        );
+        assert!(evaluate_job(&loads).is_err());
+
+        let while_loop = job_with_source(
+            "def transform(inputs):\n    while True:\n        pass\n    return table(columns=[], rows=[])",
+        );
+        assert!(evaluate_job(&while_loop).is_err());
     }
 
     #[test]

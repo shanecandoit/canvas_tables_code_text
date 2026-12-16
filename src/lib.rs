@@ -9,5 +9,6 @@ pub mod graph;
 pub mod lua;
 pub mod manifest;
 pub mod runtime;
+pub mod starlark_rules;
 pub mod table_diff;
 pub mod view;
