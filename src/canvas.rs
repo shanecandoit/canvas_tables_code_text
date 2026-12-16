@@ -8,12 +8,26 @@
 //!
 //! Rendering emits `Msg`s; it never mutates the model.
 
+use egui::epaint::CubicBezierShape;
 use egui::{
-    Align2, Color32, CursorIcon, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Key, Layout, PointerButton, Pos2, Rect, RichText,
+    Sense, Stroke, Vec2,
 };
 
-use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot};
+use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunState, RunStatus};
 use crate::cas::BlockKind;
+use crate::content::is_numeric_text;
+use crate::manifest::BlockRole;
+
+const INPUT_ARROW: Color32 = Color32::from_rgb(120, 160, 210);
+const OUTPUT_ARROW: Color32 = Color32::from_rgb(110, 190, 140);
+const OK_COLOR: Color32 = Color32::from_rgb(110, 190, 140);
+const ERROR_COLOR: Color32 = Color32::from_rgb(235, 110, 100);
+const STALE_COLOR: Color32 = Color32::from_rgb(230, 180, 80);
+/// Height of a Code block's Run / Inputs row.
+const CODE_FOOTER_HEIGHT: f32 = 28.0;
+/// Extra height for the error panel under a failed run.
+const ERROR_PANEL_HEIGHT: f32 = 84.0;
 
 /// Camera with offset and zoom. World `(0, 0)` maps to
 /// `canvas_min + offset` at zoom 1.0.
@@ -110,6 +124,8 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
 
     let painter = ui.painter_at(rect);
     draw_grid_and_origin(&painter, &rect, &camera);
+    // Arrows go on the canvas layer, under the block windows.
+    draw_arrows(&painter, rect, &camera, model);
 
     // --- Boxes -----------------------------------------------------------
     for b in &model.blocks {
@@ -162,10 +178,10 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
                                     );
                                 }
                             }
-                            ui.painter().text(
+                            ui.painter().with_clip_rect(header_rect).text(
                                 Pos2::new(header_rect.min.x + 16.0, header_rect.center().y),
                                 Align2::LEFT_CENTER,
-                                format!("{} · #{}", block_title(b), b.id),
+                                header_title(b),
                                 FontId::proportional(13.0),
                                 Color32::from_gray(210),
                             );
@@ -185,7 +201,7 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
                                 msgs.push(Msg::DeleteBlock(b.id));
                             }
                             if ui
-                                .small_button(if b.edit_mode { "✓" } else { "✎" })
+                                .small_button(if b.edit_mode { "✓" } else { "✏" })
                                 .clicked()
                             {
                                 if b.edit_mode {
@@ -199,7 +215,12 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
                         ui.separator();
 
                         // Text edit area.
-                        let edit_height = (content_size.y - 60.0).max(24.0);
+                        let footer_height = if b.kind == BlockKind::Code {
+                            code_footer_height(b)
+                        } else {
+                            0.0
+                        };
+                        let edit_height = (content_size.y - 60.0 - footer_height).max(24.0);
                         let content = if b.edit_mode {
                             b.draft.as_ref().unwrap_or(&b.content)
                         } else {
@@ -217,6 +238,9 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
                                 id: b.id,
                                 content: edited_content,
                             });
+                        }
+                        if b.kind == BlockKind::Code {
+                            render_code_footer(ui, model, b, msgs);
                         }
 
                         // Overlay the resize target at the fixed lower-right
@@ -273,14 +297,187 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
     draw_offscreen_indicators(&painter, rect, &camera, &model.blocks);
 }
 
-fn block_title(block: &CanvasBlock) -> &'static str {
-    match (&block.kind, block.edit_mode) {
-        (BlockKind::Text, false) => "Text block",
-        (BlockKind::Text, true) => "Text block (editing)",
-        (BlockKind::Code, false) => "Code block",
-        (BlockKind::Code, true) => "Code block (editing)",
-        (BlockKind::Table, false) => "Table block",
-        (BlockKind::Table, true) => "Table block (editing)",
+/// `Code #4 · transform · 3f9a2c1b`: kind, id, role and the short hash of
+/// the committed revision shown in Read mode.
+fn header_title(block: &CanvasBlock) -> String {
+    let kind = match block.kind {
+        BlockKind::Text => "Text",
+        BlockKind::Code => "Code",
+        BlockKind::Table => "Table",
+    };
+    if block.edit_mode {
+        return format!("{kind} #{} · editing", block.id);
+    }
+    let hash = block
+        .head_sha256
+        .as_deref()
+        .map(|hash| format!(" · {}", &hash[..hash.len().min(8)]))
+        .unwrap_or_default();
+    format!("{kind} #{} · {}{hash}", block.id, role_label(&block.role))
+}
+
+fn role_label(role: &BlockRole) -> &'static str {
+    match role {
+        BlockRole::Have => "have",
+        BlockRole::Want => "want",
+        BlockRole::Derived => "derived",
+        BlockRole::Input => "input",
+        BlockRole::Note => "note",
+        BlockRole::Transform => "transform",
+    }
+}
+
+fn code_footer_height(block: &CanvasBlock) -> f32 {
+    match &block.run {
+        Some(RunState {
+            status: RunStatus::Error,
+            ..
+        }) => CODE_FOOTER_HEIGHT + ERROR_PANEL_HEIGHT,
+        _ => CODE_FOOTER_HEIGHT,
+    }
+}
+
+/// Run button, input picker and last-run status under a Code block.
+fn render_code_footer(
+    ui: &mut egui::Ui,
+    model: &RenderSnapshot,
+    block: &CanvasBlock,
+    msgs: &mut Vec<Msg>,
+) {
+    let running = matches!(
+        block.run,
+        Some(RunState {
+            status: RunStatus::Running,
+            ..
+        })
+    );
+    ui.horizontal(|ui| {
+        let run = ui
+            .add_enabled(
+                !block.edit_mode && !running,
+                egui::Button::new("▶ Run").small(),
+            )
+            .on_hover_text("Run the committed code on a background worker")
+            .on_disabled_hover_text(if block.edit_mode {
+                "Commit (Ctrl+Enter) before running"
+            } else {
+                "Already running"
+            });
+        if run.clicked() {
+            msgs.push(Msg::RunCode(block.id));
+        }
+        ui.menu_button("Inputs", |ui| render_inputs_menu(ui, model, block, msgs));
+        render_run_status(ui, block);
+    });
+    if let Some(RunState {
+        status: RunStatus::Error,
+        message: Some(message),
+        ..
+    }) = &block.run
+    {
+        egui::ScrollArea::both()
+            .id_salt(("run-error", block.id))
+            .max_height(ERROR_PANEL_HEIGHT - 8.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(message)
+                            .monospace()
+                            .size(11.0)
+                            .color(ERROR_COLOR),
+                    )
+                    .wrap(),
+                );
+            });
+    }
+}
+
+fn render_run_status(ui: &mut egui::Ui, block: &CanvasBlock) {
+    match &block.run {
+        None => {
+            ui.label(RichText::new("not run yet").small().weak());
+        }
+        Some(run) => match run.status {
+            RunStatus::Running => {
+                ui.spinner();
+                ui.label(RichText::new("running…").small());
+            }
+            RunStatus::Ok => {
+                let text = if run.cache_hit {
+                    "✓ done (cached)"
+                } else {
+                    "✓ done"
+                };
+                ui.label(RichText::new(text).small().color(OK_COLOR));
+            }
+            RunStatus::Error => {
+                ui.label(
+                    RichText::new("failed, see below")
+                        .small()
+                        .color(ERROR_COLOR),
+                );
+            }
+            RunStatus::Stale => {
+                ui.label(
+                    RichText::new("out of date, run again")
+                        .small()
+                        .color(STALE_COLOR),
+                )
+                .on_hover_text("The code or one of its input tables changed since the last run");
+            }
+        },
+    }
+}
+
+/// Tick tables to feed them to the Code block as `inputs.<binding>`.
+fn render_inputs_menu(
+    ui: &mut egui::Ui,
+    model: &RenderSnapshot,
+    block: &CanvasBlock,
+    msgs: &mut Vec<Msg>,
+) {
+    let tables: Vec<&CanvasBlock> = model
+        .blocks
+        .iter()
+        .filter(|candidate| candidate.kind == BlockKind::Table)
+        .collect();
+    if tables.is_empty() {
+        ui.label("Add a Table block to use as an input.");
+        return;
+    }
+    let mut tables = tables;
+    tables.sort_by_key(|table| table.id);
+    for table in tables {
+        let is_output = model
+            .arrows
+            .iter()
+            .any(|arrow| arrow.from == block.id && arrow.to == table.id);
+        if is_output {
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(
+                    &mut false,
+                    format!("Table #{} (this block's result)", table.id),
+                ),
+            );
+            continue;
+        }
+        let input = model
+            .arrows
+            .iter()
+            .find(|arrow| arrow.from == table.id && arrow.to == block.id);
+        let mut connected = input.is_some();
+        let label = match input {
+            Some(arrow) => format!("Table #{}  →  inputs.{}", table.id, arrow.binding),
+            None => format!("Table #{} ({})", table.id, role_label(&table.role)),
+        };
+        if ui.checkbox(&mut connected, label).changed() {
+            msgs.push(Msg::ToggleInput {
+                code_id: block.id,
+                table_id: table.id,
+            });
+        }
     }
 }
 
@@ -311,31 +508,58 @@ fn render_block_content(
                     }
                 });
             }
-            egui::ScrollArea::both().max_height(size.y).show(ui, |ui| {
-                egui::Grid::new(format!("table-grid-{}", block.id))
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for column in &mut table.columns {
-                            if edit_mode {
-                                ui.add_sized([104.0, 22.0], egui::TextEdit::singleline(column));
-                            } else {
-                                ui.label(egui::RichText::new(column.as_str()).strong());
-                            }
-                        }
-                        ui.end_row();
-                        for row in &mut table.rows {
-                            row.resize(table.columns.len(), String::new());
-                            for cell in row {
+            if !edit_mode && table.columns.is_empty() {
+                let hint = if block.role == BlockRole::Derived {
+                    "Empty. Run the Code block that writes here."
+                } else {
+                    "Empty table."
+                };
+                ui.label(RichText::new(hint).weak());
+            }
+            // Spreadsheet convention: numbers right-aligned, text left-aligned.
+            let numeric: Vec<bool> = (0..table.columns.len())
+                .map(|index| numeric_column(&table.rows, index))
+                .collect();
+            egui::ScrollArea::both()
+                .max_height(size.y)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new(format!("table-grid-{}", block.id))
+                        .striped(true)
+                        .min_col_width(48.0)
+                        .show(ui, |ui| {
+                            for (index, column) in table.columns.iter_mut().enumerate() {
                                 if edit_mode {
-                                    ui.add_sized([104.0, 22.0], egui::TextEdit::singleline(cell));
+                                    ui.add_sized([104.0, 22.0], egui::TextEdit::singleline(column));
                                 } else {
-                                    ui.label(cell.as_str());
+                                    aligned_cell(
+                                        ui,
+                                        RichText::new(column.as_str()).strong(),
+                                        numeric[index],
+                                    );
                                 }
                             }
                             ui.end_row();
-                        }
-                    });
-            });
+                            for row in &mut table.rows {
+                                row.resize(table.columns.len(), String::new());
+                                for (index, cell) in row.iter_mut().enumerate() {
+                                    if edit_mode {
+                                        ui.add_sized(
+                                            [104.0, 22.0],
+                                            egui::TextEdit::singleline(cell),
+                                        );
+                                    } else {
+                                        aligned_cell(
+                                            ui,
+                                            RichText::new(cell.as_str()).monospace(),
+                                            numeric[index],
+                                        );
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
         }
     }
     let changed = edit_mode && &edited != content;
@@ -358,14 +582,90 @@ fn render_text_or_code(
         }
         ui.add_sized(size, editor);
     } else {
-        let rich = if is_code {
-            egui::RichText::new(text.as_str()).monospace()
-        } else {
-            egui::RichText::new(text.as_str())
+        // Top-left, like an editor or a note: text wraps to the block,
+        // code keeps its lines and scrolls sideways.
+        egui::ScrollArea::both()
+            .max_height(size.y)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if is_code {
+                    ui.add(egui::Label::new(RichText::new(text.as_str()).monospace()).extend());
+                } else {
+                    ui.add(egui::Label::new(RichText::new(text.as_str())).wrap());
+                }
+            });
+    }
+}
+
+/// A column is numeric when every non-empty cell is a number.
+fn numeric_column(rows: &[Vec<String>], index: usize) -> bool {
+    let mut any = false;
+    for cell in rows.iter().filter_map(|row| row.get(index)) {
+        if cell.trim().is_empty() {
+            continue;
+        }
+        if !is_numeric_text(cell) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+fn aligned_cell(ui: &mut egui::Ui, text: RichText, right: bool) {
+    if right {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text));
+    } else {
+        ui.label(text);
+    }
+}
+
+/// Bezier arrows from a block's right edge to the next block's left edge:
+/// blue for tables feeding code, green for code writing tables.
+fn draw_arrows(painter: &egui::Painter, viewport: Rect, camera: &Camera, model: &RenderSnapshot) {
+    let find = |id: u64| model.blocks.iter().find(|block| block.id == id);
+    for arrow in &model.arrows {
+        let (Some(from), Some(to)) = (find(arrow.from), find(arrow.to)) else {
+            continue;
         };
-        egui::ScrollArea::both().max_height(size.y).show(ui, |ui| {
-            ui.add_sized(size, egui::Label::new(rich).wrap());
-        });
+        if from.hidden || to.hidden {
+            continue;
+        }
+        let start = camera.world_to_screen(
+            viewport.min,
+            from.pos + Vec2::new(from.size.x, from.size.y * 0.5),
+        );
+        let end = camera.world_to_screen(viewport.min, to.pos + Vec2::new(0.0, to.size.y * 0.5));
+        let bend = ((end.x - start.x).abs() * 0.5).max(40.0);
+        let color = if from.kind == BlockKind::Code {
+            OUTPUT_ARROW
+        } else {
+            INPUT_ARROW
+        };
+        painter.add(CubicBezierShape::from_points_stroke(
+            [
+                start,
+                start + Vec2::new(bend, 0.0),
+                end - Vec2::new(bend, 0.0),
+                end,
+            ],
+            false,
+            Color32::TRANSPARENT,
+            Stroke::new(1.5, color),
+        ));
+        painter.add(egui::Shape::convex_polygon(
+            vec![end, end + Vec2::new(-9.0, -4.5), end + Vec2::new(-9.0, 4.5)],
+            color,
+            Stroke::NONE,
+        ));
+        // Label the binding at the middle of the curve, on a dark backing so
+        // it stays readable over the dot grid.
+        let label =
+            painter.layout_no_wrap(arrow.binding.clone(), FontId::proportional(10.0), color);
+        let middle = start + (end - start) * 0.5;
+        let label_rect = Rect::from_center_size(middle, label.size() + Vec2::new(6.0, 2.0));
+        painter.rect_filled(label_rect, 3.0, Color32::from_gray(27));
+        painter.galley(label_rect.min + Vec2::new(3.0, 1.0), label, color);
     }
 }
 

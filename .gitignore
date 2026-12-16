@@ -1,2 +1,4 @@
 /target
 /screenshots/*.png
+# Workspace data written when the app runs from the repo root
+/.objects/

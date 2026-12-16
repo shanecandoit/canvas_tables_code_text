@@ -5,14 +5,26 @@
 
 pub use mlua::Lua;
 
+use std::sync::Arc;
+
+use serde::Deserialize;
+use uuid::Uuid;
+
 use crate::app::{BlockContent, LuaDocument, Msg, RenderSnapshot};
 use crate::canonical::Sha256Hash;
-use crate::cas::{BlockKind, BlockPayload, Cas, CasObject};
+use crate::cas::BlockKind;
+use crate::content::{content_from_payload, payload_from_content};
 use crate::manifest::{BlockEntry, BlockRole, CanvasManifest};
+use crate::store::ObjectStore;
 use mlua::{
     Error as LuaError, Function, LuaSerdeExt, Result as LuaResult, Table, UserData,
     UserDataMethods, Value,
 };
+
+/// Lua has one table type, so `{}` is ambiguous. Read empty tables as
+/// lists: an empty table column list or a document with no blocks left.
+const FROM_LUA: mlua::DeserializeOptions =
+    mlua::DeserializeOptions::new().encode_empty_tables_as_array(true);
 
 /// Embedded Lua reducer. It is the single owner of mutable document state;
 /// Rust keeps only the latest projection needed by egui for rendering.
@@ -20,13 +32,51 @@ pub struct LuaStateEngine {
     lua: Lua,
 }
 
+/// A Code block run queued by the Lua reducer. It names committed objects
+/// by hash; the worker reads them, so drafts can never leak into a run.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RunRequest {
+    pub code_id: u64,
+    #[serde(default)]
+    pub code_sha256: Option<String>,
+    #[serde(default)]
+    pub inputs: Vec<RunInputRef>,
+    #[serde(default)]
+    pub targets: Vec<RunTargetRef>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RunInputRef {
+    pub binding: String,
+    #[serde(default)]
+    pub head_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RunTargetRef {
+    pub binding: String,
+    pub uuid: Uuid,
+    #[serde(default)]
+    pub head_sha256: Option<String>,
+}
+
 impl LuaStateEngine {
-    pub fn new() -> LuaResult<Self> {
+    pub fn new(store: Arc<ObjectStore>) -> LuaResult<Self> {
         let lua = Lua::new();
 
         // Register Rust-owned effects and persistence services.
-        let cas = Cas::new(".").map_err(LuaError::external)?;
-        lua.globals().set("cas", lua.create_userdata(cas)?)?;
+        lua.globals()
+            .set("store", lua.create_userdata(StoreHandle(store))?)?;
+        let host = lua.create_table()?;
+        host.set(
+            "new_uuid",
+            lua.create_function(|_, ()| Ok(Uuid::now_v7().to_string()))?,
+        )?;
+        host.set(
+            "binding_name",
+            lua.create_function(|_, text: String| Ok(crate::graph::sanitize_binding(&text)))?,
+        )?;
+        lua.globals().set("host", host)?;
         let manifest = CanvasManifest::new("Untitled".to_owned());
         lua.globals()
             .set("manifest", lua.create_userdata(manifest)?)?;
@@ -51,11 +101,18 @@ impl LuaStateEngine {
         apply.call::<()>(lua_messages)
     }
 
+    /// Take the runs queued since the last call.
+    pub fn take_run_requests(&self) -> LuaResult<Vec<RunRequest>> {
+        let take: Function = self.lua.globals().get("take_run_requests")?;
+        let value: Value = take.call(())?;
+        self.lua.from_value_with(value, FROM_LUA)
+    }
+
     /// Return a read-only projection for the Rust renderer.
     pub fn snapshot(&self) -> LuaResult<RenderSnapshot> {
         let snapshot: Function = self.lua.globals().get("snapshot")?;
         let value: Value = snapshot.call(())?;
-        let document: LuaDocument = self.lua.from_value(value)?;
+        let document: LuaDocument = self.lua.from_value_with(value, FROM_LUA)?;
         Ok(RenderSnapshot::from_lua_document(document))
     }
 }
@@ -100,6 +157,24 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
         Msg::DiscardEdit(id) => {
             table.set("type", "discard_edit")?;
             table.set("id", *id)?;
+        }
+        Msg::RunCode(id) => {
+            table.set("type", "run_code")?;
+            table.set("id", *id)?;
+        }
+        Msg::ToggleInput { code_id, table_id } => {
+            table.set("type", "toggle_input")?;
+            table.set("code_id", *code_id)?;
+            table.set("table_id", *table_id)?;
+        }
+        Msg::RunFinished(result) => {
+            table.set("type", "run_finished")?;
+            table.set("id", result.code_id)?;
+            if let Some(error) = &result.error {
+                table.set("error", error.as_str())?;
+            }
+            table.set("cache_hit", result.cache_hit)?;
+            table.set("outputs", lua.to_value(&result.outputs)?)?;
         }
         Msg::BringToFront(id) => {
             table.set("type", "bring_to_front")?;
@@ -172,69 +247,33 @@ fn content_value(lua: &Lua, content: &BlockContent) -> LuaResult<Table> {
 /// Lua source is stored separately and embedded into the binary at compile time.
 const LUA_APP_SCRIPT: &str = include_str!("../lua/app.lua");
 
-/// Userdata wrapper for CAS.
-impl UserData for Cas {
+/// Lua's handle on the object store.
+struct StoreHandle(Arc<ObjectStore>);
+
+impl UserData for StoreHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("write_object", |lua, this, obj: Table| {
-            let kind: String = obj.get("kind")?;
-            let payload = match kind.as_str() {
-                "text" => {
-                    let body: String = obj.get("body")?;
-                    BlockPayload::Text { body }
-                }
-                "code" => {
-                    let entry: String = obj.get("entry")?;
-                    let source: String = obj.get("source")?;
-                    BlockPayload::Code { entry, source }
-                }
-                "table" => {
-                    return Err(LuaError::external("table kind not yet implemented"));
-                }
-                _ => return Err(LuaError::external(format!("unknown kind: {kind}"))),
-            };
-
-            let parent_sha256: Option<String> = obj.get("parent_sha256").unwrap_or(None);
-            let parent_hash = parent_sha256.and_then(|s| s.parse().ok());
-
-            let cas_obj = CasObject {
-                schema_version: 1,
-                uuid: uuid::Uuid::now_v7(),
-                sha256: Sha256Hash::from_bytes(&[0u8; 32]), // placeholder, will be computed by write()
-                parent_sha256: parent_hash,
-                kind: match kind.as_str() {
-                    "text" => BlockKind::Text,
-                    "code" => BlockKind::Code,
-                    "table" => BlockKind::Table,
-                    _ => unreachable!(),
-                },
-                created_at: chrono::Utc::now().to_rfc3339(),
-                payload,
-            };
-
-            let hash = this.write(cas_obj).map_err(LuaError::external)?;
-            lua.create_string(hash.as_hex())
-        });
-
-        methods.add_method("read_object", |lua, this, hash: String| {
-            let hash = hash.parse().map_err(LuaError::external)?;
-            let obj = this.read(&hash).map_err(LuaError::external)?;
-            let table = lua.create_table()?;
-            table.set("schema_version", obj.schema_version)?;
-            table.set("uuid", obj.uuid.to_string())?;
-            table.set("sha256", obj.sha256.as_hex())?;
-            table.set(
-                "parent_sha256",
-                obj.parent_sha256.map(|h| h.as_hex().to_string()),
-            )?;
-            table.set("kind", format!("{:?}", obj.kind).to_lowercase())?;
-            table.set("created_at", obj.created_at)?;
-            Ok(Value::Table(table))
-        });
-
-        methods.add_method("exists", |_, this, hash: String| {
-            let hash = hash.parse().map_err(LuaError::external)?;
-            Ok(this.exists(&hash))
-        });
+        // store:commit(uuid, content, parent_sha256) -> { sha256, content }
+        methods.add_method(
+            "commit",
+            |lua, this, (uuid, content, parent): (String, Value, Option<String>)| {
+                let uuid = uuid.parse::<Uuid>().map_err(LuaError::external)?;
+                let content: BlockContent = lua.from_value_with(content, FROM_LUA)?;
+                let parent = parent
+                    .map(|hash| hash.parse::<Sha256Hash>())
+                    .transpose()
+                    .map_err(LuaError::external)?;
+                let payload = payload_from_content(&content).map_err(LuaError::external)?;
+                let shown = content_from_payload(&payload);
+                let sha256 = this
+                    .0
+                    .commit(uuid, parent, payload)
+                    .map_err(LuaError::external)?;
+                let result = lua.create_table()?;
+                result.set("sha256", sha256.as_hex())?;
+                result.set("content", lua.to_value(&shown)?)?;
+                Ok(result)
+            },
+        );
     }
 }
 
@@ -346,11 +385,35 @@ mod tests {
     use super::*;
     use crate::app::BlockContent;
     use crate::cas::BlockKind;
+    use crate::test_support::TempWorkspace;
     use egui::Vec2;
+
+    /// Fields drop in order: the engine (and its store's writer) stops
+    /// before the folder is removed.
+    struct Harness {
+        engine: LuaStateEngine,
+        _folder: TempWorkspace,
+    }
+
+    impl std::ops::Deref for Harness {
+        type Target = LuaStateEngine;
+        fn deref(&self) -> &LuaStateEngine {
+            &self.engine
+        }
+    }
+
+    fn test_engine() -> Harness {
+        let folder = TempWorkspace::new();
+        let store = Arc::new(ObjectStore::open(folder.path()).unwrap());
+        Harness {
+            engine: LuaStateEngine::new(store).unwrap(),
+            _folder: folder,
+        }
+    }
 
     #[test]
     fn drag_message_moves_block_through_lua_snapshot() {
-        let engine = LuaStateEngine::new().unwrap();
+        let engine = test_engine();
         let before = engine.snapshot().unwrap();
         let original = before
             .blocks
@@ -373,7 +436,7 @@ mod tests {
 
     #[test]
     fn reducer_creates_edits_discards_commits_and_pans() {
-        let engine = LuaStateEngine::new().unwrap();
+        let engine = test_engine();
 
         engine
             .apply_messages(&[Msg::AddBlock(BlockKind::Text)])
@@ -436,7 +499,7 @@ mod tests {
 
     #[test]
     fn reducer_creates_and_commits_starlark_code_block() {
-        let engine = LuaStateEngine::new().unwrap();
+        let engine = test_engine();
         engine
             .apply_messages(&[Msg::AddBlock(BlockKind::Code)])
             .unwrap();

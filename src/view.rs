@@ -40,6 +40,11 @@ pub fn render(
                 if !status_message.is_empty() {
                     ui.label(status_message);
                 }
+                if let Some(notice) = &model.notice {
+                    ui.label(
+                        egui::RichText::new(notice).color(egui::Color32::from_rgb(230, 180, 80)),
+                    );
+                }
             });
         });
     });

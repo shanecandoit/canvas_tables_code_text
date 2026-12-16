@@ -21,8 +21,15 @@ Other Makefile targets: `make build`, `make check`, `make clippy`,
   blocks outside the current view
 - **Zoom:** disabled for now
 - **Resize:** drag the diagonal grip at a block's bottom-right corner
-- **Edit:** click the `✎` button; `Ctrl+Enter` commits and `Esc` discards
-- **Edit tables:** use `+ row` and `+ column` while editing a table block
+- **Edit:** click the `✏` button; `Ctrl+Enter` commits and `Esc` discards.
+  Every commit saves an immutable revision under `.objects/` and shows its
+  short hash in the block's title bar
+- **Edit tables:** use `+ row` and `+ column` while editing a table block.
+  On commit, cells are typed: empty is null, then `true`/`false`, whole
+  numbers, decimals, otherwise text. Codes like `007` stay text
+- **Run code:** in a Code block, tick tables under **Inputs** (each becomes
+  `inputs.table_<id>`), then press **▶ Run**. The result is written to a
+  derived table to the right. Errors show under the code with the line number
 - **Screenshot:** click **Screenshot** in the toolbar; PNG files are saved to
   `screenshots/` relative to the directory where the app was launched
 
@@ -40,16 +47,25 @@ Elm-style split, factored into four layers:
 - `src/canvas.rs` — **Canvas view and transforms.** Converts the Lua camera
   snapshot to screen coordinates, draws the grid/origin, detects gestures,
   and renders blocks while emitting messages; it does not own document state.
-- `src/lua.rs` — **Lua VM and reducer.** Embedded `mlua` VM owns the
-  authoritative block, draft, and camera state. Rust provides host APIs for
-  CAS operations and manifest manipulation; the view receives a snapshot.
+- `src/lua.rs` + `lua/app.lua` — **Lua VM and reducer.** Embedded `mlua`
+  VM owns the authoritative blocks, drafts, camera, arrows, run status and
+  the run queue (including the cycle check). Rust provides host APIs to
+  commit objects and make UUIDs; the view receives a snapshot.
+- `src/workspace.rs` — ties the Lua document to the object store and the
+  Starlark workers. The UI thread only applies messages and results.
+- `src/store.rs` — commits: hashes on the caller's thread, writes files on a
+  background writer thread, and caches recent objects in memory.
+- `src/content.rs` — editable content to canonical payloads, including the
+  table typing rules shared by user tables and Starlark results.
+- `src/starlark_rules.rs` — rejects recursion in Code blocks before running.
 - `src/canonical.rs` — **RFC 8785 Canonical JSON + SHA-256.**
 - `src/cas.rs` — **Content-Addressed Storage** (`.objects/sha256/`).
 - `src/manifest.rs` — **YAML Manifest** (`.canvas.yaml`).
 - `src/graph.rs` — typed connections, cycle checks, safe input binding
   names, and longest-path linear ranks.
-- `src/runtime.rs` — sandboxed Starlark evaluator on background workers,
-  deterministic execution cache, and CAS output commits.
+- `src/runtime.rs` — sandboxed Starlark evaluator on background workers
+  (no `load()`, no recursion, tick/heap/stack limits), deterministic
+  execution cache, and CAS output commits.
 - `src/table_diff.rs` — Have/Want hash verification and structured schema,
   row-count, and cell differences.
 - `src/lib.rs` — public core-library modules for pipeline integrations.

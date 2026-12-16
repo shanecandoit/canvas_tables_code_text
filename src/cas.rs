@@ -59,6 +59,16 @@ pub enum BlockPayload {
     },
 }
 
+impl BlockPayload {
+    pub fn kind(&self) -> BlockKind {
+        match self {
+            BlockPayload::Text { .. } => BlockKind::Text,
+            BlockPayload::Code { .. } => BlockKind::Code,
+            BlockPayload::Table { .. } => BlockKind::Table,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[repr(C)]
 pub struct TableColumn {
@@ -78,7 +88,7 @@ pub enum TableType {
     String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum TableCell {
     Null,
@@ -86,6 +96,29 @@ pub enum TableCell {
     Int(i64),
     Float(f64),
     String(String),
+}
+
+/// Read through `serde_json::Value` rather than `#[serde(untagged)]`:
+/// `starlark` turns on serde_json's `arbitrary_precision`, which hands
+/// floats inside tagged enums to untagged matching as a private map, so
+/// every float cell failed to load.
+impl<'de> Deserialize<'de> for TableCell {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::Null => Ok(TableCell::Null),
+            serde_json::Value::Bool(value) => Ok(TableCell::Bool(value)),
+            serde_json::Value::Number(number) => match (number.as_i64(), number.as_f64()) {
+                (Some(integer), _) => Ok(TableCell::Int(integer)),
+                (None, Some(float)) => Ok(TableCell::Float(float)),
+                _ => Err(D::Error::custom(format!("unsupported number {number}"))),
+            },
+            serde_json::Value::String(value) => Ok(TableCell::String(value)),
+            other => Err(D::Error::custom(format!(
+                "table cells must be null, bool, number or string, not {other}"
+            ))),
+        }
+    }
 }
 
 /// The CAS backend. Thread-safe for reads; writes are serialized.
@@ -160,11 +193,20 @@ impl Cas {
             fs::create_dir_all(parent)?;
         }
 
-        let temp_path = path.with_extension("json.tmp");
+        // A unique temp name lets the object writer and Starlark workers
+        // store the same content at once without clobbering each other.
+        let temp_path = path.with_extension(format!("{}.tmp", uuid::Uuid::now_v7()));
         let bytes = serde_json::to_vec_pretty(&obj)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         fs::write(&temp_path, bytes)?;
-        fs::rename(&temp_path, &path)?;
+        if let Err(error) = fs::rename(&temp_path, &path) {
+            fs::remove_file(&temp_path).ok();
+            // Another writer stored this content first: same hash, same payload.
+            if path.exists() {
+                return Ok(obj.sha256);
+            }
+            return Err(error);
+        }
 
         // Make read-only as a safeguard (best-effort on Windows).
         let mut perms = fs::metadata(&path)?.permissions();
@@ -177,5 +219,42 @@ impl Cas {
     /// Get the full path to an object (for debugging/inspection).
     pub fn path(&self, hash: &Sha256Hash) -> PathBuf {
         self.object_path(hash)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempWorkspace;
+
+    #[test]
+    fn tables_with_every_cell_type_survive_a_disk_round_trip() {
+        let workspace = TempWorkspace::new();
+        let cas = Cas::new(workspace.path()).unwrap();
+        let payload = BlockPayload::Table {
+            columns: vec![TableColumn {
+                name: "mixed".into(),
+                col_type: TableType::String,
+            }],
+            rows: vec![
+                vec![TableCell::Null],
+                vec![TableCell::Bool(true)],
+                vec![TableCell::Int(4)],
+                vec![TableCell::Float(50.0)],
+                vec![TableCell::Float(12.5)],
+                vec![TableCell::String("A-100".into())],
+            ],
+        };
+        let object = CasObject {
+            schema_version: 1,
+            uuid: uuid::Uuid::now_v7(),
+            sha256: content_hash(&payload).unwrap(),
+            parent_sha256: None,
+            kind: BlockKind::Table,
+            payload: payload.clone(),
+            created_at: "2026-12-15T00:00:00Z".into(),
+        };
+        let sha = cas.write(object).unwrap();
+        assert_eq!(cas.read(&sha).unwrap().payload, payload);
     }
 }

@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 use crate::canvas::Camera;
 use crate::cas::BlockKind;
-use crate::lua::LuaStateEngine;
+use crate::manifest::BlockRole;
 use crate::view;
+use crate::workspace::Workspace;
 
 /// A table stored as editable strings for the initial canvas editor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +34,7 @@ pub enum BlockContent {
 pub struct CanvasBlock {
     pub id: u64,
     pub kind: BlockKind,
+    pub role: BlockRole,
     /// Top-left corner in unbounded world coordinates.
     pub pos: Pos2,
     pub size: Vec2,
@@ -40,12 +42,65 @@ pub struct CanvasBlock {
     pub edit_mode: bool,
     pub content: BlockContent,
     pub draft: Option<BlockContent>,
+    /// Hash of the committed revision shown in Read mode.
+    pub head_sha256: Option<String>,
+    /// Last run of a Code block, if it has run.
+    pub run: Option<RunState>,
+}
+
+/// A dataflow connection: a table feeding a Code block, or a Code block
+/// writing a table. `binding` is the Starlark name on the Code side.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Arrow {
+    pub id: u64,
+    pub from: u64,
+    pub to: u64,
+    pub binding: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    Running,
+    Ok,
+    Error,
+    /// Code or inputs changed since the last run.
+    Stale,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunState {
+    pub status: RunStatus,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub cache_hit: bool,
+}
+
+/// A finished Starlark run, reported back to the Lua document.
+#[derive(Clone, Debug)]
+pub struct RunResult {
+    pub code_id: u64,
+    pub error: Option<String>,
+    pub cache_hit: bool,
+    pub outputs: Vec<RunOutput>,
+}
+
+/// A table revision a run produced for one output block.
+#[derive(Clone, Debug, Serialize)]
+pub struct RunOutput {
+    pub uuid: String,
+    pub sha256: String,
+    pub content: BlockContent,
 }
 
 /// Read-only Rust projection of the Lua-owned document for rendering.
 pub struct RenderSnapshot {
     pub blocks: Vec<CanvasBlock>,
+    pub arrows: Vec<Arrow>,
     pub camera: Camera,
+    /// A short message for the user, such as why a connection was refused.
+    pub notice: Option<String>,
 }
 
 /// Serde-safe document state owned by Lua. Screen geometry stays in Rust;
@@ -53,13 +108,18 @@ pub struct RenderSnapshot {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct LuaDocument {
     pub blocks: Vec<LuaBlock>,
+    #[serde(default)]
+    pub arrows: Vec<Arrow>,
     pub camera: LuaCamera,
+    #[serde(default)]
+    pub notice: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct LuaBlock {
     pub id: u64,
     pub kind: BlockKind,
+    pub role: BlockRole,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -69,6 +129,10 @@ pub(crate) struct LuaBlock {
     pub content: BlockContent,
     #[serde(default)]
     pub draft: Option<BlockContent>,
+    #[serde(default)]
+    pub head_sha256: Option<String>,
+    #[serde(default)]
+    pub run: Option<RunState>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,6 +162,15 @@ pub enum Msg {
     BeginEdit(u64),
     CommitEdit(u64),
     DiscardEdit(u64),
+    /// Run a Code block's committed source on the Starlark worker.
+    RunCode(u64),
+    /// Connect or disconnect a table as an input of a Code block.
+    ToggleInput {
+        code_id: u64,
+        table_id: u64,
+    },
+    /// Sent by the workspace when the worker finishes a run.
+    RunFinished(RunResult),
     BringToFront(u64),
     PanBy(Vec2),
     Zoom {
@@ -117,35 +190,41 @@ impl RenderSnapshot {
                 .map(|block| CanvasBlock {
                     id: block.id,
                     kind: block.kind,
+                    role: block.role,
                     pos: Pos2::new(block.x, block.y),
                     size: Vec2::new(block.width, block.height),
                     hidden: block.hidden,
                     edit_mode: block.edit_mode,
                     content: block.content,
                     draft: block.draft,
+                    head_sha256: block.head_sha256,
+                    run: block.run,
                 })
                 .collect(),
+            arrows: document.arrows,
             camera: Camera {
                 zoom: document.camera.zoom,
                 offset: Vec2::new(document.camera.offset_x, document.camera.offset_y),
             },
+            notice: document.notice,
         }
     }
 }
 
 pub struct App {
     snapshot: RenderSnapshot,
-    lua: LuaStateEngine,
+    workspace: Workspace,
     status_message: String,
 }
 
 impl App {
-    pub fn new() -> Result<Self, mlua::Error> {
-        let lua = LuaStateEngine::new()?;
-        let snapshot = lua.snapshot()?;
+    /// Open the workspace in the current folder (`.objects/` lives there).
+    pub fn new() -> Result<Self, String> {
+        let workspace = Workspace::open(".")?;
+        let snapshot = workspace.snapshot()?;
         Ok(Self {
             snapshot,
-            lua,
+            workspace,
             status_message: String::new(),
         })
     }
@@ -163,14 +242,26 @@ impl eframe::App for App {
                 state_msgs.push(msg);
             }
         }
-        if let Err(error) = self.lua.apply_messages(&state_msgs) {
+        if let Err(error) = self.workspace.apply(&state_msgs) {
             self.status_message = format!("Lua state error: {error}");
         } else if !state_msgs.is_empty() && self.status_message.starts_with("Lua state error:") {
             self.status_message.clear();
         }
-        match self.lua.snapshot() {
+        // Finished Starlark runs arrive from the worker threads here; the UI
+        // thread only applies their results.
+        if let Err(error) = self.workspace.poll() {
+            self.status_message = format!("Run error: {error}");
+        }
+        if let Some(error) = self.workspace.take_store_errors().pop() {
+            self.status_message = error;
+        }
+        match self.workspace.snapshot() {
             Ok(snapshot) => self.snapshot = snapshot,
             Err(error) => self.status_message = format!("Lua snapshot error: {error}"),
+        }
+        if self.workspace.is_running() {
+            // Keep polling while a run is in flight, without busy-looping.
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
 
         let screenshots = ctx.input(|input| {

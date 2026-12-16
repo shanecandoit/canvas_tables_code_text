@@ -52,3 +52,29 @@ pub fn definitions() -> FontDefinitions {
 
     fonts
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::FontId;
+    use egui::epaint::text::Fonts;
+
+    /// Every non-ASCII character in the UI source must be drawable, or it
+    /// shows up as an empty box (as the old pencil button did).
+    #[test]
+    fn every_symbol_in_the_ui_source_has_a_glyph() {
+        let fonts = Fonts::new(1.0, 2048, definitions());
+        let sources = [
+            include_str!("canvas.rs"),
+            include_str!("view.rs"),
+            include_str!("../lua/app.lua"),
+        ];
+        let missing: Vec<char> = sources
+            .iter()
+            .flat_map(|source| source.chars())
+            .filter(|c| !c.is_ascii())
+            .filter(|c| !fonts.has_glyph(&FontId::proportional(13.0), *c))
+            .collect();
+        assert!(missing.is_empty(), "no glyph for {missing:?}");
+    }
+}

@@ -12,7 +12,7 @@ use starlark::syntax::{AstModule, Dialect};
 use uuid::Uuid;
 
 use crate::canonical::{Sha256Hash, content_hash};
-use crate::cas::{BlockKind, BlockPayload, Cas, CasObject, TableCell, TableColumn, TableType};
+use crate::cas::{BlockKind, BlockPayload, Cas, CasObject, TableCell};
 
 const MAX_TICKS: u64 = 500_000;
 const MAX_HEAP_BYTES: usize = 64 * 1024 * 1024;
@@ -107,9 +107,13 @@ pub struct ExecutionOutcome {
     pub error: Option<String>,
 }
 
+/// Builds a job on the worker thread, so reading inputs from storage and
+/// hashing them never happens on the UI thread.
+type PrepareJob = Box<dyn FnOnce() -> Result<ExecutionJob, String> + Send>;
+
 struct QueuedJob {
     request_id: u64,
-    job: ExecutionJob,
+    prepare: PrepareJob,
 }
 
 type TargetedPayload = (String, OutputTarget, BlockPayload);
@@ -145,10 +149,17 @@ impl StarlarkWorker {
                             Ok(receiver) => receiver.recv(),
                             Err(_) => return,
                         };
-                        let Ok(QueuedJob { request_id, job }) = queued else {
+                        let Ok(QueuedJob {
+                            request_id,
+                            prepare,
+                        }) = queued
+                        else {
                             return;
                         };
-                        let outcome = run_job(request_id, job, &worker_cas, &worker_cache);
+                        let outcome = match prepare() {
+                            Ok(job) => run_job(request_id, job, &worker_cas, &worker_cache),
+                            Err(error) => failed(request_id, None, error),
+                        };
                         if tx.send(outcome).is_err() {
                             return;
                         }
@@ -164,9 +175,21 @@ impl StarlarkWorker {
     }
 
     pub fn submit(&self, job: ExecutionJob) -> Result<u64, mpsc::SendError<()>> {
+        self.submit_with(move || Ok(job))
+    }
+
+    /// Queue a job that is assembled on the worker thread. A preparation
+    /// error comes back as an `ExecutionOutcome` like any other failure.
+    pub fn submit_with(
+        &self,
+        prepare: impl FnOnce() -> Result<ExecutionJob, String> + Send + 'static,
+    ) -> Result<u64, mpsc::SendError<()>> {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         self.jobs
-            .send(QueuedJob { request_id, job })
+            .send(QueuedJob {
+                request_id,
+                prepare: Box::new(prepare),
+            })
             .map_err(|_| mpsc::SendError(()))?;
         Ok(request_id)
     }
@@ -501,18 +524,8 @@ fn parse_table(value: JsonValue) -> Result<BlockPayload, String> {
             _ => Err("table rows must be lists or mappings".into()),
         })
         .collect::<Result<_, _>>()?;
-    if rows.iter().any(|row| row.len() != names.len()) {
-        return Err("each table row must have the same number of cells as columns".into());
-    }
-    let columns: Vec<TableColumn> = names
-        .iter()
-        .enumerate()
-        .map(|(index, name)| TableColumn {
-            name: name.clone(),
-            col_type: infer_type(rows.iter().filter_map(|row| row.get(index))),
-        })
-        .collect();
-    Ok(BlockPayload::Table { columns, rows })
+    // Same typing rules as tables typed in by users, so equal tables hash equal.
+    crate::content::table_payload_from_cells(names, rows)
 }
 
 fn json_cell(value: JsonValue) -> Result<TableCell, String> {
@@ -532,33 +545,6 @@ fn json_cell(value: JsonValue) -> Result<TableCell, String> {
         }
         JsonValue::String(value) => Ok(TableCell::String(value)),
         _ => Err("table cells must be scalar values".into()),
-    }
-}
-
-fn infer_type<'a>(cells: impl Iterator<Item = &'a TableCell>) -> TableType {
-    let mut found_float = false;
-    let mut found_int = false;
-    let mut found_bool = false;
-    let mut found_string = false;
-    for cell in cells {
-        match cell {
-            TableCell::Null => {}
-            TableCell::Bool(_) => found_bool = true,
-            TableCell::Int(_) => found_int = true,
-            TableCell::Float(_) => found_float = true,
-            TableCell::String(_) => found_string = true,
-        }
-    }
-    if found_string {
-        TableType::String
-    } else if found_float || (found_int && found_bool) {
-        TableType::Float
-    } else if found_int {
-        TableType::Int
-    } else if found_bool {
-        TableType::Bool
-    } else {
-        TableType::Null
     }
 }
 
