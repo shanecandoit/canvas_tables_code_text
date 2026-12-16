@@ -88,6 +88,7 @@ pub struct Workspace {
     /// Worker request id -> Code block id, for runs still in flight.
     running: HashMap<u64, u64>,
     manifest_writer: ManifestWriter,
+    revision: u64,
 }
 
 impl Workspace {
@@ -131,11 +132,16 @@ impl Workspace {
             store,
             running: HashMap::new(),
             manifest_writer,
+            revision: 0,
         })
     }
 
     /// Apply UI messages, then queue any runs they requested.
     pub fn apply(&mut self, messages: &[Msg]) -> Result<(), String> {
+        if !messages.is_empty() {
+            // Lua may apply part of a batch before reporting an error.
+            self.revision = self.revision.wrapping_add(1);
+        }
         if messages
             .iter()
             .any(|message| matches!(message, Msg::NewCanvas | Msg::LoadExample))
@@ -212,6 +218,8 @@ impl Workspace {
         self.running.len()
     }
 
+    pub fn revision(&self) -> u64 { self.revision }
+
     pub fn snapshot(&self) -> Result<RenderSnapshot, String> {
         self.lua.snapshot().map_err(|error| error.to_string())
     }
@@ -283,6 +291,7 @@ impl Workspace {
         if results.is_empty() {
             return Ok(());
         }
+        self.revision = self.revision.wrapping_add(1);
         let messages: Vec<Msg> = results.into_iter().map(Msg::RunFinished).collect();
         self.lua
             .apply_messages(&messages)

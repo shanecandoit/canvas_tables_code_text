@@ -225,6 +225,35 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("id", *id)?;
             table.set("content", content_value(lua, content)?)?;
         }
+        Msg::AddTableRow(id) | Msg::AddTableColumn(id) => {
+            table.set(
+                "type",
+                if matches!(message, Msg::AddTableRow(_)) {
+                    "add_table_row"
+                } else {
+                    "add_table_column"
+                },
+            )?;
+            table.set("id", *id)?;
+        }
+        Msg::SetTableCell {
+            id,
+            row,
+            column,
+            value,
+        } => {
+            table.set("type", "set_table_cell")?;
+            table.set("id", *id)?;
+            table.set("row", row + 1)?;
+            table.set("column", column + 1)?;
+            table.set("value", value.as_str())?;
+        }
+        Msg::RenameTableColumn { id, column, value } => {
+            table.set("type", "rename_table_column")?;
+            table.set("id", *id)?;
+            table.set("column", column + 1)?;
+            table.set("value", value.as_str())?;
+        }
         Msg::DragBlock { id, delta } => {
             table.set("type", "move_block")?;
             table.set("id", *id)?;

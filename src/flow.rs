@@ -130,19 +130,14 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                 BlockKind::Code => 130.0,
                                 BlockKind::Table => 120.0,
                             };
-                            let (edited, changed) = render_block_content(
+                            render_block_content(
                                 ui,
                                 block,
                                 content,
                                 block.edit_mode,
                                 Vec2::new(ui.available_width(), height),
+                                msgs,
                             );
-                            if changed {
-                                msgs.push(Msg::SetDraft {
-                                    id: block.id,
-                                    content: edited,
-                                });
-                            }
                             if block.kind == BlockKind::Code {
                                 render_code_footer(ui, model, block, msgs);
                             }

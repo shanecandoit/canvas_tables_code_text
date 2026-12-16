@@ -218,6 +218,25 @@ pub fn is_numeric_text(text: &str) -> bool {
     matches!(parse_cell(text), TableCell::Int(_) | TableCell::Float(_))
 }
 
+/// Derived display metadata, computed once per snapshot rather than per frame.
+pub(crate) fn numeric_columns(table: &TableData) -> Vec<bool> {
+    (0..table.columns.len())
+        .map(|index| {
+            let mut any = false;
+            for cell in table.rows.iter().filter_map(|row| row.get(index)) {
+                if cell.trim().is_empty() {
+                    continue;
+                }
+                if !is_numeric_text(cell) {
+                    return false;
+                }
+                any = true;
+            }
+            any
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

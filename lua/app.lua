@@ -249,6 +249,18 @@ local function refresh_view()
         if block.kind == "code" then
             block.input_choices = input_choices(block, tables)
             block.input_strip = input_strip(block)
+            local running = block.run and block.run.status == "running"
+            block.run_enabled = not block.edit_mode and not running
+            if block.edit_mode then
+                block.run_hint = "Commit first: Ctrl+Enter, or Ctrl+Shift+Enter to commit and run"
+            elseif running then
+                block.run_hint = "Already running"
+            else
+                block.run_hint = "Run the committed code on a background worker"
+            end
+        elseif block.kind == "table" then
+            block.empty_hint = block.role == "derived"
+                and "Empty. Run the Code block that writes here." or "Empty table."
         end
     end
     document.ui_scale_label = string.format("%d%%", math.floor(document.ui_scale * 100 + 0.5))
@@ -425,6 +437,31 @@ local function update_one(message)
         local block = find_block(message.id)
         if block and block.edit_mode then
             block.draft = message.content
+        end
+    elseif kind == "add_table_row" or kind == "add_table_column"
+        or kind == "set_table_cell" or kind == "rename_table_column" then
+        local block = find_block(message.id)
+        local draft = block and block.edit_mode and block.draft
+        if draft and draft.kind == "table" then
+            local table_data = draft.value
+            if kind == "add_table_row" then
+                local row = {}
+                for index = 1, #table_data.columns do row[index] = "" end
+                table.insert(table_data.rows, row)
+            elseif kind == "add_table_column" then
+                table.insert(table_data.columns, "column_" .. (#table_data.columns + 1))
+                for _, row in ipairs(table_data.rows) do
+                    while #row < #table_data.columns do table.insert(row, "") end
+                end
+            elseif kind == "set_table_cell" then
+                local row = table_data.rows[message.row]
+                if row and table_data.columns[message.column] then
+                    while #row < message.column do table.insert(row, "") end
+                    row[message.column] = message.value
+                end
+            elseif table_data.columns[message.column] then
+                table_data.columns[message.column] = message.value
+            end
         end
     elseif kind == "move_block" then
         local block = find_block(message.id)

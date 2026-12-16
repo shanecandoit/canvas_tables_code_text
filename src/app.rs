@@ -56,6 +56,10 @@ pub struct CanvasBlock {
     pub input_choices: Vec<InputChoice>,
     /// Code blocks: one line per connected input, shown above the code.
     pub input_strip: Vec<String>,
+    pub run_enabled: bool,
+    pub run_hint: String,
+    pub empty_hint: Option<String>,
+    pub numeric_columns: Vec<bool>,
 }
 
 /// How a status should look. Lua picks it; the view maps it to a color.
@@ -234,6 +238,12 @@ pub(crate) struct LuaBlock {
     pub input_choices: Vec<InputChoice>,
     #[serde(default)]
     pub input_strip: Vec<String>,
+    #[serde(default)]
+    pub run_enabled: bool,
+    #[serde(default)]
+    pub run_hint: String,
+    #[serde(default)]
+    pub empty_hint: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -276,6 +286,19 @@ pub enum Msg {
     SetDraft {
         id: u64,
         content: BlockContent,
+    },
+    AddTableRow(u64),
+    AddTableColumn(u64),
+    SetTableCell {
+        id: u64,
+        row: usize,
+        column: usize,
+        value: String,
+    },
+    RenameTableColumn {
+        id: u64,
+        column: usize,
+        value: String,
     },
     DragBlock {
         id: u64,
@@ -332,6 +355,10 @@ impl Msg {
             Self::LoadExample => "load_example",
             Self::DeleteBlock(_) => "delete_block",
             Self::SetDraft { .. } => "set_draft",
+            Self::AddTableRow(_) => "add_table_row",
+            Self::AddTableColumn(_) => "add_table_column",
+            Self::SetTableCell { .. } => "set_table_cell",
+            Self::RenameTableColumn { .. } => "rename_table_column",
             Self::DragBlock { .. } => "move_block",
             Self::ResizeBlock { .. } => "resize_block",
             Self::BeginEdit(_) => "begin_edit",
@@ -377,23 +404,35 @@ impl RenderSnapshot {
             blocks: document
                 .blocks
                 .into_iter()
-                .map(|block| CanvasBlock {
-                    id: block.id,
-                    kind: block.kind,
-                    role: block.role,
-                    title: block.title,
-                    pos: Pos2::new(block.x, block.y),
-                    size: Vec2::new(block.width, block.height),
-                    hidden: block.hidden,
-                    edit_mode: block.edit_mode,
-                    content: block.content,
-                    draft: block.draft,
-                    head_sha256: block.head_sha256,
-                    run: block.run,
-                    label: block.label,
-                    badge: block.badge,
-                    input_choices: block.input_choices,
-                    input_strip: block.input_strip,
+                .map(|block| {
+                    let numeric_columns = match &block.content {
+                        BlockContent::Table(table) if !block.edit_mode => {
+                            crate::content::numeric_columns(table)
+                        }
+                        _ => Vec::new(),
+                    };
+                    CanvasBlock {
+                        id: block.id,
+                        kind: block.kind,
+                        role: block.role,
+                        title: block.title,
+                        pos: Pos2::new(block.x, block.y),
+                        size: Vec2::new(block.width, block.height),
+                        hidden: block.hidden,
+                        edit_mode: block.edit_mode,
+                        content: block.content,
+                        draft: block.draft,
+                        head_sha256: block.head_sha256,
+                        run: block.run,
+                        label: block.label,
+                        badge: block.badge,
+                        input_choices: block.input_choices,
+                        input_strip: block.input_strip,
+                        run_enabled: block.run_enabled,
+                        run_hint: block.run_hint,
+                        empty_hint: block.empty_hint,
+                        numeric_columns,
+                    }
                 })
                 .collect(),
             arrows: document.arrows,
@@ -423,6 +462,7 @@ pub struct App {
     last_messages: Vec<&'static str>,
     confirmation: Option<Confirmation>,
     document_generation: u64,
+    snapshot_revision: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -440,6 +480,7 @@ impl App {
     pub fn new() -> Result<Self, String> {
         let workspace = Workspace::open(".", Start::Example)?;
         let snapshot = workspace.snapshot()?;
+        let snapshot_revision = workspace.revision();
         let (imports_tx, imports_rx) = std::sync::mpsc::channel();
         Ok(Self {
             snapshot,
@@ -452,6 +493,7 @@ impl App {
             last_messages: Vec::new(),
             confirmation: None,
             document_generation: 0,
+            snapshot_revision,
         })
     }
 }
@@ -591,9 +633,14 @@ impl eframe::App for App {
         frame_info.poll_ms = phase_start.elapsed().as_secs_f64() * 1000.0;
         self.watchdog.update(&frame_info);
         phase_start = std::time::Instant::now();
-        match self.workspace.snapshot() {
-            Ok(snapshot) => self.snapshot = snapshot,
-            Err(error) => self.status_message = format!("Lua snapshot error: {error}"),
+        if self.workspace.revision() != self.snapshot_revision {
+            match self.workspace.snapshot() {
+                Ok(snapshot) => {
+                    self.snapshot = snapshot;
+                    self.snapshot_revision = self.workspace.revision();
+                }
+                Err(error) => self.status_message = format!("Lua snapshot error: {error}"),
+            }
         }
         frame_info.snapshot_ms = phase_start.elapsed().as_secs_f64() * 1000.0;
         frame_info.runs = self.workspace.running_count();
