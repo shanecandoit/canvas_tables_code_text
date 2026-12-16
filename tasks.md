@@ -76,6 +76,7 @@ Restating the request with assumptions: You want the desktop application specifi
 5. [ ] Implement block hiding (`hidden: true`) with a collapsible sidebar drawer listing hidden blocks for one-click restoration.
 6. [ ] Render subtle stub indicators on visible blocks when an incoming or outgoing arrow connects to a hidden neighbor.
 7. [x] Let users drag the coordinate origin to pan the canvas, move blocks across the origin, and track off-screen blocks with faint edge arrows.
+8. [x] Add an Align action that stacks blocks top-to-bottom by creation order with one dot-grid step between blocks.
 
 
 * Directed Graph and Arrow Wiring Engine

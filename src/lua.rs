@@ -67,6 +67,7 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("type", "add_block")?;
             table.set("kind", block_kind_name(*kind))?;
         }
+        Msg::AlignBlocks => table.set("type", "align_blocks")?,
         Msg::DeleteBlock(id) => {
             table.set("type", "delete_block")?;
             table.set("id", *id)?;

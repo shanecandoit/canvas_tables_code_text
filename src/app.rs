@@ -81,6 +81,7 @@ pub(crate) struct LuaCamera {
 /// UI events that the Lua reducer applies to its document model.
 pub enum Msg {
     AddBlock(BlockKind),
+    AlignBlocks,
     DeleteBlock(u64),
     SetDraft {
         id: u64,

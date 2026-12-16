@@ -97,10 +97,31 @@ local function add_block(kind)
     })
 end
 
+local function align_blocks()
+    local ordered_blocks = {}
+    for _, block in ipairs(document.blocks) do
+        table.insert(ordered_blocks, block)
+    end
+    table.sort(ordered_blocks, function(left, right)
+        return left.id < right.id
+    end)
+
+    local x = 24
+    local y = 24
+    local gap = 24
+    for _, block in ipairs(ordered_blocks) do
+        block.x = x
+        block.y = y
+        y = y + block.height + gap
+    end
+end
+
 local function update_one(message)
     local kind = message.type
     if kind == "add_block" then
         add_block(message.kind)
+    elseif kind == "align_blocks" then
+        align_blocks()
     elseif kind == "delete_block" then
         for index, block in ipairs(document.blocks) do
             if block.id == message.id then

@@ -23,6 +23,13 @@ pub fn render(
             if ui.button("+ Table").clicked() {
                 msgs.push(Msg::AddBlock(BlockKind::Table));
             }
+            if ui
+                .button("Align")
+                .on_hover_text("Stack blocks by creation order with one grid gap")
+                .clicked()
+            {
+                msgs.push(Msg::AlignBlocks);
+            }
             ui.separator();
             ui.label("Drag blocks or origin · Pan: middle/Space drag or scroll · Zoom disabled");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
