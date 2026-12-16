@@ -65,7 +65,7 @@ Restating the request with assumptions: You want the desktop application specifi
 4. [ ] Highlight blocks in `Edit` mode with a distinct border accent and display explicit `Commit` (`Ctrl+Enter`) and `Discard` (`Esc`) action buttons.
 5. [ ] Wire the commit action to send `draft_buffer` and `current_head_sha256` to Rust, persist the new immutable object with `parent_sha256` linked, update `head_sha256`, and exit `Edit` mode.
 6. [ ] Implement revision checkout from the block history menu so users can inspect older `parent_sha256` snapshots or branch a new edit from any historical state.
-7. [x] Add toolbar actions for creating typed `text`, `code`, and `table` blocks.
+7. [x] Add toolbar actions for creating typed `text`, `code`, and `table` blocks; seed Code blocks with a Starlark transform and support monospace editing.
 
 
 * Interactive [[SpatialCanvas]] Controller
@@ -94,6 +94,7 @@ Restating the request with assumptions: You want the desktop application specifi
 4. [ ] Implement built-in functional table helpers in Rust (`filter`, `map`, `select`, `group_by`, `sort_by`, and `join`) callable from Starlark scripts.
 5. [x] Compute an execution cache key (`sha256(code_sha256 + sorted_input_bindings)`) to skip re-running unchanged transforms.
 6. [ ] Commit produced output tables to `.objects/sha256/` with `parent_sha256` pointing to the target output block's previous hash, and display structured tracebacks on evaluation errors.
+7. [ ] Add a Code block `Run` action that submits the current source to the Starlark worker and shows execution status and results.
 
 
 * Topological [[LinearView]] Layout Solver

@@ -123,6 +123,7 @@ pub fn render(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
 
         egui::Area::new(egui::Id::new(format!("block-{}", b.id)))
             .fixed_pos(screen_pos)
+            .constrain(false)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
                 let frame_color = if b.edit_mode {

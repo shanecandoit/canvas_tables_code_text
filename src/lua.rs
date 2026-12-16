@@ -432,4 +432,46 @@ mod tests {
             original_camera + Vec2::new(24.0, -12.0)
         );
     }
+
+    #[test]
+    fn reducer_creates_and_commits_starlark_code_block() {
+        let engine = LuaStateEngine::new().unwrap();
+        engine
+            .apply_messages(&[Msg::AddBlock(BlockKind::Code)])
+            .unwrap();
+
+        let created = engine.snapshot().unwrap();
+        let block = created.blocks.iter().find(|block| block.id == 4).unwrap();
+        assert_eq!(block.kind, BlockKind::Code);
+        let BlockContent::Code(initial_source) = &block.content else {
+            panic!("code blocks should contain code content");
+        };
+        assert!(initial_source.starts_with("def transform(inputs):"));
+
+        let edited_source =
+            "def transform(inputs):\n    return table(columns=[\"answer\"], rows=[[42]])";
+        engine
+            .apply_messages(&[
+                Msg::BeginEdit(4),
+                Msg::SetDraft {
+                    id: 4,
+                    content: BlockContent::Code(edited_source.to_owned()),
+                },
+            ])
+            .unwrap();
+        let editing = engine.snapshot().unwrap();
+        let block = editing.blocks.iter().find(|block| block.id == 4).unwrap();
+        assert!(matches!(&block.content, BlockContent::Code(source) if source == initial_source));
+        assert_eq!(
+            block.draft,
+            Some(BlockContent::Code(edited_source.to_owned()))
+        );
+
+        engine.apply_messages(&[Msg::CommitEdit(4)]).unwrap();
+        let committed = engine.snapshot().unwrap();
+        let block = committed.blocks.iter().find(|block| block.id == 4).unwrap();
+        assert_eq!(block.content, BlockContent::Code(edited_source.to_owned()));
+        assert!(block.draft.is_none());
+        assert!(!block.edit_mode);
+    }
 }
