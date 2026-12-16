@@ -13,7 +13,7 @@ use egui::{
     Sense, Stroke, Vec2,
 };
 
-use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunState, RunStatus, Tone};
+use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunState, Tone};
 use crate::cas::BlockKind;
 
 const INPUT_ARROW: Color32 = Color32::from_rgb(120, 160, 210);
@@ -411,26 +411,17 @@ pub(crate) fn render_code_footer(
     block: &CanvasBlock,
     msgs: &mut Vec<Msg>,
 ) {
-    let running = block
-        .run
-        .as_ref()
-        .is_some_and(|run| run.status == RunStatus::Running);
     ui.horizontal(|ui| {
         let run = ui
-            .add_enabled(
-                !block.edit_mode && !running,
-                egui::Button::new("▶ Run").small(),
-            )
-            .on_hover_text("Run the committed code on a background worker")
-            .on_disabled_hover_text(if block.edit_mode {
-                "Commit first: Ctrl+Enter, or Ctrl+Shift+Enter to commit and run"
-            } else {
-                "Already running"
-            });
+            .add_enabled(block.run_enabled, egui::Button::new("▶ Run").small())
+            .on_hover_text(&block.run_hint)
+            .on_disabled_hover_text(&block.run_hint);
         if run.clicked() {
             msgs.push(Msg::RunCode(block.id));
         }
-        ui.menu_button("Inputs", |ui| render_inputs_menu(ui, block, msgs));
+        ui.menu_button("Inputs", |ui| render_inputs_menu(ui, block, msgs))
+            .response
+            .on_hover_text(&block.inputs_hint);
         ui.menu_button("Snippets", |ui| {
             render_snippets_menu(ui, model, block, msgs)
         })

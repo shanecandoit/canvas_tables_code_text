@@ -249,6 +249,9 @@ local function refresh_view()
         if block.kind == "code" then
             block.input_choices = input_choices(block, tables)
             block.input_strip = input_strip(block)
+            block.inputs_hint = #block.input_strip == 0
+                and "No tables connected. Use Inputs to connect one; inputs are optional."
+                or "Choose which tables this code can read."
             local running = block.run and block.run.status == "running"
             block.run_enabled = not block.edit_mode and not running
             if block.edit_mode then

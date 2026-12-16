@@ -866,20 +866,45 @@ mod tests {
     #[test]
     fn table_edit_messages_change_only_the_draft_until_commit() {
         let engine = test_engine();
-        engine.apply_messages(&[Msg::AddBlock(BlockKind::Table), Msg::BeginEdit(1)]).unwrap();
+        engine
+            .apply_messages(&[Msg::AddBlock(BlockKind::Table), Msg::BeginEdit(1)])
+            .unwrap();
         let original = engine.block(1).content;
-        engine.apply_messages(&[
-            Msg::RenameTableColumn { id: 1, column: 0, value: "name".into() },
-            Msg::SetTableCell { id: 1, row: 0, column: 0, value: "first".into() },
-            Msg::AddTableRow(1), Msg::AddTableColumn(1),
-            Msg::SetTableCell { id: 1, row: 1, column: 1, value: "second".into() },
-        ]).unwrap();
+        engine
+            .apply_messages(&[
+                Msg::RenameTableColumn {
+                    id: 1,
+                    column: 0,
+                    value: "name".into(),
+                },
+                Msg::SetTableCell {
+                    id: 1,
+                    row: 0,
+                    column: 0,
+                    value: "first".into(),
+                },
+                Msg::AddTableRow(1),
+                Msg::AddTableColumn(1),
+                Msg::SetTableCell {
+                    id: 1,
+                    row: 1,
+                    column: 1,
+                    value: "second".into(),
+                },
+            ])
+            .unwrap();
         let editing = engine.block(1);
         assert_eq!(editing.content, original);
-        assert_eq!(editing.draft, Some(BlockContent::Table(TableData {
-            columns: vec!["name".into(), "column_2".into()],
-            rows: vec![vec!["first".into(), "".into()], vec!["".into(), "second".into()]],
-        })));
+        assert_eq!(
+            editing.draft,
+            Some(BlockContent::Table(TableData {
+                columns: vec!["name".into(), "column_2".into()],
+                rows: vec![
+                    vec!["first".into(), "".into()],
+                    vec!["".into(), "second".into()]
+                ],
+            }))
+        );
         engine.apply_messages(&[Msg::CommitEdit(1)]).unwrap();
         let committed = engine.block(1);
         assert!(!committed.edit_mode);

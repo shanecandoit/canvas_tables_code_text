@@ -25,33 +25,94 @@ fn stress_large_table_commit_edit_snapshot_and_render() {
     let folder = TempWorkspace::new();
     let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
     let table = TableData {
-        columns: vec!["name".into(), "count".into(), "price".into(), "enabled".into()],
-        rows: (0..10_000).map(|i| vec![format!("item-{i}"), i.to_string(), format!("{}.5", i % 100), "true".into()]).collect(),
+        columns: vec![
+            "name".into(),
+            "count".into(),
+            "price".into(),
+            "enabled".into(),
+        ],
+        rows: (0..10_000)
+            .map(|i| {
+                vec![
+                    format!("item-{i}"),
+                    i.to_string(),
+                    format!("{}.5", i % 100),
+                    "true".into(),
+                ]
+            })
+            .collect(),
     };
-    workspace.apply(&[Msg::AddBlock(BlockKind::Table), Msg::BeginEdit(1)]).unwrap();
-    let (_, transfer) = measure("10k draft transfer", || workspace.apply(&[Msg::SetDraft { id: 1, content: BlockContent::Table(table) }]).unwrap());
-    let (_, commit) = measure("10k commit", || workspace.apply(&[Msg::CommitEdit(1)]).unwrap());
+    workspace
+        .apply(&[Msg::AddBlock(BlockKind::Table), Msg::BeginEdit(1)])
+        .unwrap();
+    let (_, transfer) = measure("10k draft transfer", || {
+        workspace
+            .apply(&[Msg::SetDraft {
+                id: 1,
+                content: BlockContent::Table(table),
+            }])
+            .unwrap()
+    });
+    let (_, commit) = measure("10k commit", || {
+        workspace.apply(&[Msg::CommitEdit(1)]).unwrap()
+    });
     let (snapshot, snapshot_time) = measure("10k snapshot", || workspace.snapshot().unwrap());
     let ctx = egui::Context::default();
     let frame = |time| {
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), time: Some(time), ..Default::default() };
-        ctx.run(input, |ctx| { let mut messages = Vec::new(); crate::view::render(ctx, &snapshot, "", &mut messages); })
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            let mut messages = Vec::new();
+            crate::view::render(ctx, &snapshot, "", &mut messages);
+        })
     };
     let _ = frame(1.0);
     let (output, render) = measure("10k idle canvas render", || frame(1.1));
     eprintln!("10k visible paint shapes: {}", output.shapes.len());
-    assert!(output.shapes.len() < 3_000, "table rendering should be limited to visible rows");
-    let (_, begin_edit) = measure("10k begin edit", || workspace.apply(&[Msg::BeginEdit(1)]).unwrap());
+    assert!(
+        output.shapes.len() < 3_000,
+        "table rendering should be limited to visible rows"
+    );
+    let (_, begin_edit) = measure("10k begin edit", || {
+        workspace.apply(&[Msg::BeginEdit(1)]).unwrap()
+    });
     let (_, edit) = measure("10k cell edit + snapshot", || {
-        workspace.apply(&[Msg::SetTableCell { id: 1, row: 9999, column: 1, value: "12".into() }]).unwrap();
+        workspace
+            .apply(&[Msg::SetTableCell {
+                id: 1,
+                row: 9999,
+                column: 1,
+                value: "12".into(),
+            }])
+            .unwrap();
         let editing = workspace.snapshot().unwrap();
-        let BlockContent::Table(draft) = editing.blocks[0].draft.as_ref().unwrap() else { panic!("table draft") };
+        let BlockContent::Table(draft) = editing.blocks[0].draft.as_ref().unwrap() else {
+            panic!("table draft")
+        };
         assert_eq!(draft.rows[9999][1], "12");
     });
     if let Ok(value) = std::env::var("CANVAS_STRESS_BUDGET_MS") {
-        let budget = Duration::from_secs_f64(value.parse::<f64>().expect("budget must be milliseconds") / 1000.0);
-        for (name, duration) in [("draft transfer", transfer), ("commit", commit), ("snapshot", snapshot_time), ("idle render", render), ("begin edit", begin_edit), ("cell edit + snapshot", edit)] {
-            assert!(duration <= budget, "{name} took {duration:?}, over {budget:?}");
+        let budget = Duration::from_secs_f64(
+            value.parse::<f64>().expect("budget must be milliseconds") / 1000.0,
+        );
+        for (name, duration) in [
+            ("draft transfer", transfer),
+            ("commit", commit),
+            ("snapshot", snapshot_time),
+            ("idle render", render),
+            ("begin edit", begin_edit),
+            ("cell edit + snapshot", edit),
+        ] {
+            assert!(
+                duration <= budget,
+                "{name} took {duration:?}, over {budget:?}"
+            );
         }
     }
 }

@@ -14,11 +14,11 @@ pub mod manifest;
 pub mod runtime;
 pub mod starlark_rules;
 pub mod store;
+#[cfg(test)]
+mod stress_tests;
 pub mod table_diff;
 #[cfg(test)]
 mod test_support;
-#[cfg(test)]
-mod stress_tests;
 pub mod view;
 pub mod watchdog;
 pub mod workspace;

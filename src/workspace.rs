@@ -218,7 +218,9 @@ impl Workspace {
         self.running.len()
     }
 
-    pub fn revision(&self) -> u64 { self.revision }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
 
     pub fn snapshot(&self) -> Result<RenderSnapshot, String> {
         self.lua.snapshot().map_err(|error| error.to_string())

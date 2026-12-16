@@ -58,6 +58,7 @@ pub struct CanvasBlock {
     pub input_strip: Vec<String>,
     pub run_enabled: bool,
     pub run_hint: String,
+    pub inputs_hint: String,
     pub empty_hint: Option<String>,
     pub numeric_columns: Vec<bool>,
 }
@@ -242,6 +243,8 @@ pub(crate) struct LuaBlock {
     pub run_enabled: bool,
     #[serde(default)]
     pub run_hint: String,
+    #[serde(default)]
+    pub inputs_hint: String,
     #[serde(default)]
     pub empty_hint: Option<String>,
 }
@@ -430,6 +433,7 @@ impl RenderSnapshot {
                         input_strip: block.input_strip,
                         run_enabled: block.run_enabled,
                         run_hint: block.run_hint,
+                        inputs_hint: block.inputs_hint,
                         empty_hint: block.empty_hint,
                         numeric_columns,
                     }

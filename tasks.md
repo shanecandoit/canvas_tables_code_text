@@ -101,9 +101,36 @@ Done: longest-path rank solver in Lua; centered, scrollable Flow view with compa
 
 
 * Verification and [[HaveWantContract]] Diff Engine
-Done: `have` and `want` roles; hash comparison in `refresh_view` after every change; `✓ VERIFIED` badges on both sides with hover detail, "no match yet" on unmatched want tables; structured table diff engine in Rust.
-1. [ ] Automatically pair `derived` output tables with adjacent or linked `want` target tables for continuous verification. (Matching by equal hash works without pairing; pairing is still needed to show a diff when they differ.)
-2. [ ] Render inline red and green cell diff highlights inside mismatched tables so developers can iterate on Starlark code until every `want` contract passes.
+Specification by example: a domain expert states what they have and what they want as tables, and a developer writes code until every want matches exactly. The loop is: **author** examples → **scaffold** code → **run** → **see the gap** → **fix** → **verified** → **hand off**, and it should feel like a test runner where the tests are tables.
+Done: `have` and `want` roles; hash comparison in `refresh_view` after every change; `✓ VERIFIED` badges on both sides with hover detail, "no match yet" on unmatched want tables; structured table diff engine in Rust (`table_diff.rs`: missing or extra columns, type and order mismatches, row counts, cell differences).
+Where the loop breaks today: roles can only be set by the example canvas or by editing `.canvas.yaml`; a mismatch says "no match yet" but not why, because the diff engine is not called from the UI; and a want table is only checked against a derived table that happens to hash the same.
+
+Pairing and the gap (core):
+1. [ ] Pair a `derived` table with a `want` table explicitly: drag or pick "Compare with…" on either one, stored as an arrow with kind `expects` in `.canvas.yaml`. Pairing is the contract; matching by equal hash stays as the fallback for unpaired tables.
+2. [ ] When a pair differs, run `diff_tables` in Rust (on a worker for large tables) and pass a summary to Lua. Show it on both blocks and in the Code block's run status: `✗ 2 of 3 rows differ · missing column total`, instead of "no match yet".
+3. [ ] Render inline red and green cell diff highlights inside mismatched tables, with `expected` and `actual` on hover, and mark missing or extra rows and columns.
+4. [ ] Add a side-by-side diff view (expected | actual) for a pair, with "next difference" navigation, that scrolls both tables together.
+5. [ ] Explain type mismatches in words: "`qty` is text in want, number in result: `007` stays text, write `int(...)`", since typed hashing makes `4` and `"4"` different.
+
+Authoring examples (domain expert):
+6. [ ] Add a role picker in the block header (`have`, `want`, `input`, `note`) with a one-line explanation of each; `derived` is set only by runs.
+7. [ ] Add a "New example" action that places an empty have table, an empty want table and a note side by side, already paired to a new Code block, so a domain expert starts from the shape of the contract.
+8. [ ] Seed a want table from its have table ("copy columns from…") so the expert only edits the rows that change and adds the new columns.
+9. [ ] Attach notes to a specific want row or cell ("rounded half up", "returns are negative"), shown as a marker on the cell and listed under the pair in Flow.
+10. [ ] Warn when a want table cannot possibly be produced from its have tables, for example a want value that appears in no input and no column could compute it. Keep it a hint, not an error.
+
+Implementing (developer):
+11. [ ] Scaffold code from a pair: generate a `transform` that returns a table with the want's column names in order and a `for` loop over the first input, with `TODO` where values go. Runs, returns the right shape, and fails only on values.
+12. [ ] Support several example cases per transform: one Code block wired to several have/want sets (`case: "empty orders"`, `case: "refunds"`), each run separately, with a summary `2 of 3 cases verified` on the Code block. Edge cases become cases, not extra rows in one big table.
+13. [ ] Show a contracts panel listing every pair and case with its status, ordered by dependency, and click to jump to it. Add `Run all and verify`.
+14. [ ] "Accept result as want" on a mismatched pair (snapshot testing): shows the diff first, asks to confirm, and commits a new want revision with `parent_sha256` linked so the change is visible in history. Never automatic.
+15. [ ] Let a want table declare how it is compared, stored with the want and applied to both sides before hashing: ignore row order (sort by all columns), ignore column order, and round floats to N places. The default stays exact; any relaxation is shown on the badge (`✓ VERIFIED · any row order`).
+
+Hand-off and trust:
+16. [ ] Mark a verification as stale when the want, a have, or the code changes after it passed, and show what changed ("want edited by expert after verification").
+17. [ ] Add a headless `verify` command (`canvas verify <folder>`) that runs every Code block and exits non-zero if any pair or case fails, printing the diff summaries, so a canvas can be checked in CI or in a Git hook.
+18. [ ] Add held-out cases: the expert can mark a case "hidden"; its tables are not shown in the developer's view, but `verify` and the contracts panel report whether it passes. This catches code fitted to the visible rows.
+19. [ ] Export a pair or case as a report (markdown or HTML: have, want, code, status, diff) that the expert can read without the app.
 
 
 * [[UiFriendliness]] and Onboarding
