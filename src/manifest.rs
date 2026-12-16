@@ -170,7 +170,24 @@ impl CanvasManifest {
     }
 
     pub fn save<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
-        let yaml = serde_yaml::to_string(self)
+        let mut document = serde_yaml::to_value(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let viewport = document.get_mut("viewport").ok_or_else(invalid_layout)?;
+        round_field(viewport, "pan_x", false)?;
+        round_field(viewport, "pan_y", false)?;
+        let blocks = document
+            .get_mut("blocks")
+            .and_then(serde_yaml::Value::as_sequence_mut)
+            .ok_or_else(invalid_layout)?;
+        for block in blocks {
+            for key in ["x", "y"] {
+                round_field(block, key, false)?;
+            }
+            for key in ["width", "height"] {
+                round_field(block, key, true)?;
+            }
+        }
+        let yaml = serde_yaml::to_string(&document)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let path = path.as_ref();
         let temp = path.with_file_name(format!(".canvas-{}.tmp", uuid::Uuid::now_v7()));
@@ -194,5 +211,83 @@ impl CanvasManifest {
     /// Get all visible (non-hidden) blocks.
     pub fn visible_blocks(&self) -> Vec<&BlockEntry> {
         self.blocks.iter().filter(|b| !b.hidden).collect()
+    }
+}
+
+fn invalid_layout() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid canvas layout")
+}
+
+/// Store layout coordinates as whole numbers without rounding the zoom factor
+/// or changing the live document. Preserve positive dimensions after rounding.
+fn round_field(value: &mut serde_yaml::Value, key: &str, dimension: bool) -> std::io::Result<()> {
+    let field = value.get_mut(key).ok_or_else(invalid_layout)?;
+    let number = field
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(invalid_layout)?;
+    if dimension && number <= 0.0 {
+        return Err(invalid_layout());
+    }
+    let rounded = if dimension {
+        number.round().max(1.0)
+    } else {
+        number.round()
+    };
+    *field = if rounded >= i64::MIN as f64 && rounded < -(i64::MIN as f64) {
+        serde_yaml::Value::Number(serde_yaml::Number::from(rounded as i64))
+    } else {
+        serde_yaml::Value::Number(serde_yaml::Number::from(rounded))
+    };
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempWorkspace;
+
+    #[test]
+    fn saved_layout_uses_rounded_integers_without_changing_live_values_or_zoom() {
+        let folder = TempWorkspace::new();
+        let path = folder.path().join(".canvas.yaml");
+        let mut manifest = CanvasManifest::new("Test".into());
+        manifest.viewport = Viewport {
+            pan_x: 12.6,
+            pan_y: -3.5,
+            zoom: 0.125,
+        };
+        manifest.blocks.push(BlockEntry {
+            id: Some(1),
+            uuid: uuid::Uuid::now_v7(),
+            kind: BlockKind::Text,
+            role: BlockRole::Note,
+            title: "Example".into(),
+            head_sha256: "a".repeat(64).parse().unwrap(),
+            x: 4.5,
+            y: -2.4,
+            width: 100.6,
+            height: 0.1,
+            hidden: false,
+        });
+        manifest.save(&path).unwrap();
+        let yaml = std::fs::read_to_string(&path).unwrap();
+        for line in [
+            "pan_x: 13",
+            "pan_y: -4",
+            "zoom: 0.125",
+            "x: 5",
+            "y: -2",
+            "width: 101",
+            "height: 1",
+        ] {
+            assert!(yaml.lines().any(|actual| actual.trim() == line), "{yaml}");
+        }
+        let loaded = CanvasManifest::load(&path).unwrap();
+        assert_eq!(loaded.viewport.zoom, 0.125);
+        assert_eq!(loaded.blocks[0].x, 5.0);
+        assert_eq!(loaded.blocks[0].height, 1.0);
+        assert_eq!(manifest.blocks[0].x, 4.5);
+        assert_eq!(manifest.viewport.pan_x, 12.6);
     }
 }
