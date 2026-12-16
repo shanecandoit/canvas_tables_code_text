@@ -17,8 +17,8 @@ its exit status. Other targets: `make build`, `make check`, `make clippy`,
 
 ## The example canvas
 
-The window opens on a sample canvas (`lua/example.lua`): an Orders and a
-Products table, three Code blocks that run as soon as the window opens
+In a new workspace, the window opens on a sample canvas (`lua/example.lua`):
+an Orders and a Products table, three Code blocks that run as soon as the window opens
 (line totals, revenue by category with a join, and a split into two
 tables), a want table that the line totals match exactly (`✓ VERIFIED`),
 and an exercise that fails until you fix a column name. Notes on the canvas
@@ -27,6 +27,8 @@ explain the Starlark rules and what to try.
 ## Controls
 
 - **Add blocks:** use `+ Text`, `+ Code`, or `+ Table` in the toolbar
+- **Import tables:** drop a CSV, TSV, or JSON file on the canvas. JSON can
+  contain row objects or column arrays; the file name becomes the table title
 - **Move:** drag a block by its title bar; blocks can cross the origin
 - **Move the canvas:** drag the blue `(0, 0)` origin handle, middle-drag,
   `Space` + left-drag, or scroll over the canvas
@@ -114,4 +116,9 @@ large canvases need closer inspection.
   `.objects/sha256/<prefix>/<hash>.json`, keyed by SHA-256 of RFC 8785
   Canonical JSON.
 - **Manifest:** Human-readable `.canvas.yaml` with layout, viewport, and
-  head hashes pointing into the CAS.
+  head hashes pointing into the CAS. Changes are saved in the background;
+  reopening the folder restores the canvas. A new folder opens the example.
+
+Slow frames are reported to stderr and `logs/watchdog.log`. The watchdog
+defaults to a 50 ms warning and exits if a frame is stuck for 2 seconds; set
+`CANVAS_WATCHDOG_WARN_MS` and `CANVAS_WATCHDOG_STUCK_MS` to change them.

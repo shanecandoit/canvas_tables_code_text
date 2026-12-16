@@ -318,6 +318,8 @@ local function update_one(message)
     end
     if kind == "add_block" then
         add_block(message.kind)
+    elseif kind == "import_table" then
+        new_block("table", "input", message.x, message.y, message.content, { title = message.title })
     elseif kind == "align_blocks" then
         align_blocks()
     elseif kind == "delete_block" then

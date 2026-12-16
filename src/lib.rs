@@ -7,6 +7,7 @@ pub mod cas;
 pub mod content;
 pub mod fonts;
 pub mod graph;
+pub mod import;
 pub mod lua;
 pub mod manifest;
 pub mod runtime;
@@ -16,4 +17,5 @@ pub mod table_diff;
 #[cfg(test)]
 mod test_support;
 pub mod view;
+pub mod watchdog;
 pub mod workspace;

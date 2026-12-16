@@ -6,8 +6,9 @@
 //! thread only queues them and applies finished results in `poll`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::app::{Msg, RenderSnapshot, RunOutput, RunResult};
@@ -15,10 +16,68 @@ use crate::canonical::Sha256Hash;
 use crate::cas::BlockPayload;
 use crate::content::content_from_payload;
 use crate::lua::{LuaStateEngine, RunRequest, Start};
+use crate::manifest::CanvasManifest;
 use crate::runtime::{ExecutionJob, ExecutionOutcome, InputTable, OutputTarget, StarlarkWorker};
 use crate::store::ObjectStore;
 
 const STARLARK_WORKERS: usize = 2;
+const SAVE_DELAY: Duration = Duration::from_millis(400);
+
+struct ManifestWriter {
+    sender: Option<mpsc::Sender<CanvasManifest>>,
+    thread: Option<JoinHandle<()>>,
+    errors: Arc<Mutex<Vec<String>>>,
+}
+
+impl ManifestWriter {
+    fn new(path: PathBuf, store: Arc<ObjectStore>) -> Result<Self, String> {
+        let (sender, receiver) = mpsc::channel::<CanvasManifest>();
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let thread_errors = Arc::clone(&errors);
+        let thread = thread::Builder::new()
+            .name("manifest-writer".into())
+            .spawn(move || {
+                while let Ok(mut manifest) = receiver.recv() {
+                    while let Ok(newer) = receiver.recv_timeout(SAVE_DELAY) {
+                        manifest = newer;
+                    }
+                    store.flush();
+                    let result = manifest
+                        .blocks
+                        .iter()
+                        .try_for_each(|block| store.cas().read(&block.head_sha256).map(|_| ()))
+                        .and_then(|()| manifest.save(&path));
+                    if let Err(error) = result
+                        && let Ok(mut errors) = thread_errors.lock()
+                    {
+                        errors.push(format!("could not save canvas: {error}"));
+                    }
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            sender: Some(sender),
+            thread: Some(thread),
+            errors,
+        })
+    }
+    fn save(&self, manifest: CanvasManifest) -> Result<(), String> {
+        self.sender
+            .as_ref()
+            .ok_or("canvas writer stopped")?
+            .send(manifest)
+            .map_err(|_| "canvas writer stopped".to_owned())
+    }
+}
+
+impl Drop for ManifestWriter {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
 
 pub struct Workspace {
     // Field order is drop order: Lua releases its store handle first, then
@@ -28,6 +87,7 @@ pub struct Workspace {
     store: Arc<ObjectStore>,
     /// Worker request id -> Code block id, for runs still in flight.
     running: HashMap<u64, u64>,
+    manifest_writer: ManifestWriter,
 }
 
 impl Workspace {
@@ -35,17 +95,42 @@ impl Workspace {
     /// starts as the example canvas or blank; the example queues its runs,
     /// which start on the first `apply`.
     pub fn open(root: impl AsRef<Path>, start: Start) -> Result<Self, String> {
+        let root = root.as_ref();
+        let manifest_path = root.join(".canvas.yaml");
+        let existing = match CanvasManifest::load(&manifest_path) {
+            Ok(manifest) => Some(manifest),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(format!(
+                    "could not load {}: {error}",
+                    manifest_path.display()
+                ));
+            }
+        };
         let store = Arc::new(
             ObjectStore::open(root).map_err(|error| format!("could not open .objects: {error}"))?,
         );
-        let lua =
-            LuaStateEngine::new(Arc::clone(&store), start).map_err(|error| error.to_string())?;
+        let lua = LuaStateEngine::new(
+            Arc::clone(&store),
+            if existing.is_some() {
+                Start::Blank
+            } else {
+                start
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(manifest) = &existing {
+            lua.restore_workspace(manifest, &store)
+                .map_err(|error| format!("could not restore canvas: {error}"))?;
+        }
         let worker = StarlarkWorker::new(store.cas(), STARLARK_WORKERS);
+        let manifest_writer = ManifestWriter::new(manifest_path, Arc::clone(&store))?;
         Ok(Self {
             lua,
             worker,
             store,
             running: HashMap::new(),
+            manifest_writer,
         })
     }
 
@@ -54,6 +139,24 @@ impl Workspace {
         self.lua
             .apply_messages(messages)
             .map_err(|error| error.to_string())?;
+        if messages.iter().any(|message| {
+            matches!(
+                message,
+                Msg::AddBlock(_)
+                    | Msg::ImportTable { .. }
+                    | Msg::AlignBlocks
+                    | Msg::DeleteBlock(_)
+                    | Msg::DragBlock { .. }
+                    | Msg::ResizeBlock { .. }
+                    | Msg::CommitEdit(_)
+                    | Msg::ToggleInput { .. }
+                    | Msg::BringToFront(_)
+                    | Msg::PanBy(_)
+                    | Msg::Zoom { .. }
+            )
+        }) {
+            self.save_manifest()?;
+        }
         self.dispatch_runs()
     }
 
@@ -92,13 +195,21 @@ impl Workspace {
         !self.running.is_empty()
     }
 
+    pub fn running_count(&self) -> usize {
+        self.running.len()
+    }
+
     pub fn snapshot(&self) -> Result<RenderSnapshot, String> {
         self.lua.snapshot().map_err(|error| error.to_string())
     }
 
     /// Errors from background file writes since the last call.
     pub fn take_store_errors(&self) -> Vec<String> {
-        self.store.take_errors()
+        let mut errors = self.store.take_errors();
+        if let Ok(mut pending) = self.manifest_writer.errors.lock() {
+            errors.append(&mut pending);
+        }
+        errors
     }
 
     /// Block until every committed object is on disk.
@@ -162,7 +273,16 @@ impl Workspace {
         let messages: Vec<Msg> = results.into_iter().map(Msg::RunFinished).collect();
         self.lua
             .apply_messages(&messages)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        self.save_manifest()
+    }
+
+    fn save_manifest(&self) -> Result<(), String> {
+        let manifest = self
+            .lua
+            .workspace_manifest()
+            .map_err(|error| error.to_string())?;
+        self.manifest_writer.save(manifest)
     }
 }
 
@@ -225,6 +345,101 @@ mod tests {
     use crate::test_support::TempWorkspace;
 
     const WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn workspace_restores_committed_content_layout_camera_and_connections() {
+        let folder = TempWorkspace::new();
+        let original_hash;
+        {
+            let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+            workspace
+                .apply(&[
+                    Msg::AddBlock(BlockKind::Table),
+                    Msg::AddBlock(BlockKind::Code),
+                    Msg::DragBlock {
+                        id: 1,
+                        delta: egui::vec2(90.0, -25.0),
+                    },
+                    Msg::ToggleInput {
+                        code_id: 2,
+                        table_id: 1,
+                    },
+                    Msg::PanBy(egui::vec2(17.0, 32.0)),
+                    Msg::BringToFront(1),
+                ])
+                .unwrap();
+            let snapshot = workspace.snapshot().unwrap();
+            original_hash = snapshot
+                .blocks
+                .iter()
+                .find(|b| b.id == 1)
+                .unwrap()
+                .head_sha256
+                .clone();
+        }
+        let restored = Workspace::open(folder.path(), Start::Example).unwrap();
+        let snapshot = restored.snapshot().unwrap();
+        assert_eq!(
+            snapshot.blocks.iter().map(|b| b.id).collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+        let table = snapshot.blocks.iter().find(|b| b.id == 1).unwrap();
+        assert_eq!(table.pos, egui::pos2(150.0, 35.0));
+        assert_eq!(table.head_sha256, original_hash);
+        assert_eq!(snapshot.camera.offset, egui::vec2(37.0, 52.0));
+        assert_eq!(snapshot.arrows.len(), 1);
+        assert_eq!((snapshot.arrows[0].from, snapshot.arrows[0].to), (1, 2));
+    }
+
+    #[test]
+    fn imported_table_is_committed_at_the_drop_position_and_restored() {
+        let folder = TempWorkspace::new();
+        {
+            let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+            let data = crate::import::parse_json(r#"[{"name":"A","qty":2}]"#).unwrap();
+            workspace
+                .apply(&[Msg::ImportTable {
+                    title: "orders".into(),
+                    data,
+                    pos: egui::pos2(23.0, 47.0),
+                }])
+                .unwrap();
+        }
+        let workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+        let block = &snapshot.blocks[0];
+        assert_eq!(block.title.as_deref(), Some("orders"));
+        assert_eq!(block.pos, egui::pos2(23.0, 47.0));
+        assert!(
+            matches!(&block.content, BlockContent::Table(table) if table.rows == vec![vec!["A", "2"]])
+        );
+    }
+
+    #[test]
+    fn malformed_workspace_is_reported_without_replacing_it() {
+        let folder = TempWorkspace::new();
+        let path = folder.path().join(".canvas.yaml");
+        std::fs::write(&path, "version: [broken").unwrap();
+        let error = match Workspace::open(folder.path(), Start::Example) {
+            Ok(_) => panic!("invalid workspace should fail"),
+            Err(error) => error,
+        };
+        assert!(error.contains(".canvas.yaml"), "{error}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "version: [broken");
+    }
+
+    #[test]
+    fn an_empty_workspace_stays_empty_when_reopened() {
+        let folder = TempWorkspace::new();
+        {
+            let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+            workspace
+                .apply(&[Msg::AddBlock(BlockKind::Text), Msg::DeleteBlock(1)])
+                .unwrap();
+        }
+        let workspace = Workspace::open(folder.path(), Start::Example).unwrap();
+        assert!(workspace.snapshot().unwrap().blocks.is_empty());
+    }
 
     /// Line totals for the table made by `Harness::orders`.
     fn line_totals(table_id: u64) -> String {

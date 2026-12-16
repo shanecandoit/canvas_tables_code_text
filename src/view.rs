@@ -18,19 +18,22 @@ pub fn render(
     model: &RenderSnapshot,
     status_message: &str,
     msgs: &mut Vec<Msg>,
-) {
+) -> egui::Rect {
     read_scale_shortcuts(ctx, msgs);
     let toolbar_bottom = render_toolbar(ctx, model, status_message, msgs);
 
+    let mut canvas_rect = egui::Rect::NOTHING;
     egui::CentralPanel::default()
         .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(0.0))
         .show(ctx, |ui| {
             let mut rect = ui.available_rect_before_wrap();
             rect.min.y = rect.min.y.max(toolbar_bottom);
+            canvas_rect = rect;
             canvas::render(ui, rect, model, msgs);
         });
 
     render_scale_controls(ctx, model, msgs);
+    canvas_rect
 }
 
 /// The toolbar, drawn as a Foreground area across the top of the window.

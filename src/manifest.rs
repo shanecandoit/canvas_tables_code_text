@@ -87,9 +87,86 @@ impl CanvasManifest {
 
     pub fn load<P: AsRef<Path>>(path: P) -> std::io::Result<Self> {
         let content = std::fs::read_to_string(path)?;
-        let manifest: Self = serde_yaml::from_str(&content)
+        let mut manifest: Self = serde_yaml::from_str(&content)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        manifest.validate()?;
         Ok(manifest)
+    }
+
+    fn validate(&mut self) -> std::io::Result<()> {
+        use std::collections::HashSet;
+        let invalid =
+            |message: String| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+        if self.version != 1 {
+            return Err(invalid(format!(
+                "unsupported canvas version {}",
+                self.version
+            )));
+        }
+        if !self.viewport.pan_x.is_finite()
+            || !self.viewport.pan_y.is_finite()
+            || !self.viewport.zoom.is_finite()
+            || self.viewport.zoom <= 0.0
+        {
+            return Err(invalid("invalid viewport".into()));
+        }
+        let mut ids = HashSet::new();
+        let mut uuids = HashSet::new();
+        for block in &self.blocks {
+            if !uuids.insert(block.uuid) {
+                return Err(invalid(format!("duplicate block UUID {}", block.uuid)));
+            }
+            if let Some(id) = block.id
+                && (id == 0 || !ids.insert(id))
+            {
+                return Err(invalid(format!("invalid or duplicate block id {id}")));
+            }
+            let hash = block.head_sha256.as_hex();
+            if hash.len() != 64
+                || !hash
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            {
+                return Err(invalid(format!("invalid hash for block {}", block.uuid)));
+            }
+            if !block.x.is_finite()
+                || !block.y.is_finite()
+                || !block.width.is_finite()
+                || !block.height.is_finite()
+                || block.width <= 0.0
+                || block.height <= 0.0
+            {
+                return Err(invalid(format!(
+                    "invalid geometry for block {}",
+                    block.uuid
+                )));
+            }
+        }
+        let mut next = 1;
+        for block in &mut self.blocks {
+            if block.id.is_none() {
+                while ids.contains(&next) {
+                    next += 1;
+                }
+                block.id = Some(next);
+                ids.insert(next);
+            }
+        }
+        let mut arrow_ids = HashSet::new();
+        for arrow in &self.arrows {
+            let id = arrow
+                .id
+                .parse::<u64>()
+                .map_err(|_| invalid(format!("invalid arrow id {}", arrow.id)))?;
+            if id == 0
+                || !arrow_ids.insert(id)
+                || !uuids.contains(&arrow.from_uuid)
+                || !uuids.contains(&arrow.to_uuid)
+            {
+                return Err(invalid(format!("invalid arrow {}", arrow.id)));
+            }
+        }
+        Ok(())
     }
 
     pub fn save<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {

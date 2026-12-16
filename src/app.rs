@@ -237,6 +237,11 @@ pub(crate) struct LuaCamera {
 /// UI events that the Lua reducer applies to its document model.
 pub enum Msg {
     AddBlock(BlockKind),
+    ImportTable {
+        title: String,
+        data: TableData,
+        pos: Pos2,
+    },
     AlignBlocks,
     DeleteBlock(u64),
     SetDraft {
@@ -280,7 +285,54 @@ pub enum Msg {
     TakeScreenshot,
 }
 
+impl Msg {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::AddBlock(_) => "add_block",
+            Self::ImportTable { .. } => "import_table",
+            Self::AlignBlocks => "align_blocks",
+            Self::DeleteBlock(_) => "delete_block",
+            Self::SetDraft { .. } => "set_draft",
+            Self::DragBlock { .. } => "move_block",
+            Self::ResizeBlock { .. } => "resize_block",
+            Self::BeginEdit(_) => "begin_edit",
+            Self::CommitEdit(_) => "commit_edit",
+            Self::DiscardEdit(_) => "discard_edit",
+            Self::RunCode(_) => "run_code",
+            Self::ToggleInput { .. } => "toggle_input",
+            Self::InsertSnippet { .. } => "insert_snippet",
+            Self::ScaleUi(_) => "scale_ui",
+            Self::RunFinished(_) => "run_finished",
+            Self::BringToFront(_) => "bring_to_front",
+            Self::PanBy(_) => "pan_by",
+            Self::Zoom { .. } => "zoom",
+            Self::TakeScreenshot => "screenshot",
+        }
+    }
+}
+
 impl RenderSnapshot {
+    fn estimated_size(&self) -> usize {
+        fn content_size(content: &BlockContent) -> usize {
+            match content {
+                BlockContent::Text(s) | BlockContent::Code(s) => s.len(),
+                BlockContent::Table(table) => {
+                    table.columns.iter().map(String::len).sum::<usize>()
+                        + table.rows.iter().flatten().map(String::len).sum::<usize>()
+                }
+            }
+        }
+        self.blocks.len() * std::mem::size_of::<CanvasBlock>()
+            + self.arrows.len() * std::mem::size_of::<Arrow>()
+            + self
+                .blocks
+                .iter()
+                .map(|block| {
+                    content_size(&block.content) + block.draft.as_ref().map_or(0, content_size)
+                })
+                .sum::<usize>()
+    }
+
     pub(crate) fn from_lua_document(document: LuaDocument) -> Self {
         Self {
             blocks: document
@@ -322,7 +374,14 @@ pub struct App {
     snapshot: RenderSnapshot,
     workspace: Workspace,
     status_message: String,
+    imports_tx: std::sync::mpsc::Sender<ImportResult>,
+    imports_rx: std::sync::mpsc::Receiver<ImportResult>,
+    imports_pending: usize,
+    watchdog: crate::watchdog::Watchdog,
+    last_messages: Vec<&'static str>,
 }
+
+type ImportResult = (String, Pos2, Result<TableData, String>);
 
 impl App {
     /// Open the workspace in the current folder (`.objects/` lives there),
@@ -330,18 +389,72 @@ impl App {
     pub fn new() -> Result<Self, String> {
         let workspace = Workspace::open(".", Start::Example)?;
         let snapshot = workspace.snapshot()?;
+        let (imports_tx, imports_rx) = std::sync::mpsc::channel();
         Ok(Self {
             snapshot,
             workspace,
             status_message: String::new(),
+            imports_tx,
+            imports_rx,
+            imports_pending: 0,
+            watchdog: crate::watchdog::Watchdog::new(),
+            last_messages: Vec::new(),
         })
     }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut frame_info = crate::watchdog::FrameInfo {
+            blocks: self.snapshot.blocks.len(),
+            arrows: self.snapshot.arrows.len(),
+            snapshot_bytes: 0,
+            runs: self.workspace.running_count(),
+            messages: self.last_messages.clone(),
+            ..Default::default()
+        };
+        let frame_start = self.watchdog.start(frame_info.clone());
+        frame_info.snapshot_bytes = self.snapshot.estimated_size();
+        self.watchdog.update(&frame_info);
+        let mut phase_start = std::time::Instant::now();
         let mut msgs = Vec::new();
-        view::render(ctx, &self.snapshot, &self.status_message, &mut msgs);
+        let canvas_rect = view::render(ctx, &self.snapshot, &self.status_message, &mut msgs);
+        let (files, pointer) =
+            ctx.input(|input| (input.raw.dropped_files.clone(), input.pointer.hover_pos()));
+        if let Some(pointer) = pointer
+            .or(Some(canvas_rect.center()))
+            .filter(|pos| canvas_rect.contains(*pos))
+        {
+            let pos = self
+                .snapshot
+                .camera
+                .screen_to_world(canvas_rect.min, pointer);
+            for file in files {
+                if let Some(path) = file.path {
+                    let title = path
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("Imported table")
+                        .to_owned();
+                    let sender = self.imports_tx.clone();
+                    self.imports_pending += 1;
+                    std::thread::spawn(move || {
+                        let result = crate::import::read_table(&path);
+                        let _ = sender.send((title, pos, result));
+                    });
+                }
+            }
+        }
+        while let Ok((title, pos, result)) = self.imports_rx.try_recv() {
+            self.imports_pending -= 1;
+            match result {
+                Ok(data) => msgs.push(Msg::ImportTable { title, data, pos }),
+                Err(error) => self.status_message = format!("Import failed: {error}"),
+            }
+        }
+        if self.imports_pending > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
         let mut state_msgs = Vec::new();
         for msg in msgs {
             if matches!(msg, Msg::TakeScreenshot) {
@@ -350,23 +463,44 @@ impl eframe::App for App {
                 state_msgs.push(msg);
             }
         }
+        frame_info.view_ms = phase_start.elapsed().as_secs_f64() * 1000.0;
+        if !state_msgs.is_empty() {
+            self.last_messages = state_msgs.iter().map(Msg::name).collect();
+            frame_info.messages = self.last_messages.clone();
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        self.watchdog.update(&frame_info);
+        phase_start = std::time::Instant::now();
         if let Err(error) = self.workspace.apply(&state_msgs) {
             self.status_message = format!("Lua state error: {error}");
         } else if !state_msgs.is_empty() && self.status_message.starts_with("Lua state error:") {
             self.status_message.clear();
         }
+        frame_info.apply_ms = phase_start.elapsed().as_secs_f64() * 1000.0;
+        self.watchdog.update(&frame_info);
+        phase_start = std::time::Instant::now();
         // Finished Starlark runs arrive from the worker threads here; the UI
         // thread only applies their results.
+        let was_running = self.workspace.is_running();
         if let Err(error) = self.workspace.poll() {
             self.status_message = format!("Run error: {error}");
+        }
+        if was_running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         if let Some(error) = self.workspace.take_store_errors().pop() {
             self.status_message = error;
         }
+        frame_info.poll_ms = phase_start.elapsed().as_secs_f64() * 1000.0;
+        self.watchdog.update(&frame_info);
+        phase_start = std::time::Instant::now();
         match self.workspace.snapshot() {
             Ok(snapshot) => self.snapshot = snapshot,
             Err(error) => self.status_message = format!("Lua snapshot error: {error}"),
         }
+        frame_info.snapshot_ms = phase_start.elapsed().as_secs_f64() * 1000.0;
+        frame_info.runs = self.workspace.running_count();
+        self.watchdog.update(&frame_info);
         // The UI scale lives in the Lua document; egui only applies it.
         // Setting it requests a repaint, so a change shows straight away.
         if (ctx.zoom_factor() - self.snapshot.ui_scale).abs() > f32::EPSILON {
@@ -398,6 +532,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.watchdog.finish(frame_start, &frame_info);
     }
 }
 

@@ -2,7 +2,7 @@
 Restating the request with assumptions: You want the desktop application specification converted into a comprehensive list of system components, where each component contains a nested list of numbered checkbox tasks. This breakdown assumes a native Rust host (`eframe` and `egui`) paired with an embedded `mlua` application state engine, hermetic `starlark-rust` execution, RFC 8785 canonical JSON hashing, immutable `.objects/sha256/` storage, and a human-readable `.canvas.yaml` workspace file.
 
 * Desktop Shell and [[EguiRenderer]]
-1. [ ] Initialize the native desktop window with `eframe` and configure dynamic `pixels_per_point` scaling for HiDPI displays.
+1. [x] Initialize the native desktop window with `eframe` and use egui-winit's dynamic native display scale, combined with the Lua UI zoom factor, for HiDPI displays.
 2. [x] Load proportional fonts (such as Inter or IBM Plex Sans) for UI controls and text blocks alongside a monospace font (such as JetBrains Mono) for Starlark code and tables into `egui::FontDefinitions`.
 3. [ ] Implement the immediate-mode frame loop that forwards mouse, keyboard, and drag-and-drop events to the Lua application layer.
 4. [ ] Build custom `egui::Painter` routines for drawing block frames, selection borders, port sockets, and smooth cubic Bezier arrows. (Bezier arrows with binding labels are done: blue for inputs, green for results.)
@@ -13,9 +13,9 @@ Restating the request with assumptions: You want the desktop application specifi
 
 * UI Responsiveness and [[Watchdog]]
 1. [x] Keep slow work off the UI thread: Starlark runs and their preparation (reading inputs from storage, hashing) happen on worker threads, object files are written by a background writer thread, and the UI thread only hashes the small payload being committed and applies finished results.
-2. [ ] Add a frame watchdog: `App::update` stamps an atomic heartbeat when a frame starts and ends, and a watchdog thread checks it every 100 ms. Only time inside a frame counts, because egui sleeps between frames when nothing changes.
-3. [ ] When a frame takes longer than 50 ms, log a warning with the time spent in each phase (view, Lua apply, run polling, snapshot) to stderr and `logs/watchdog.log`.
-4. [ ] When a frame is stuck for more than 2 s, write a report to `logs/watchdog.log` and exit with a non-zero code and a clear error. The report lists the last messages applied, block and arrow counts, the size of the snapshot, and the runs in flight. Thresholds can be changed with environment variables.
+2. [x] Add a frame watchdog: `App::update` stamps an atomic heartbeat when a frame starts and ends, and a watchdog thread checks it every 100 ms. Only time inside a frame counts, because egui sleeps between frames when nothing changes.
+3. [x] When a frame takes longer than 50 ms, log a warning with the time spent in each phase (view, Lua apply, run polling, snapshot) to stderr and `logs/watchdog.log`.
+4. [x] When a frame is stuck for more than 2 s, write a report to `logs/watchdog.log` and exit with a non-zero code and a clear error. The report lists the last messages applied, block and arrow counts, an estimated snapshot size, and the runs in flight. Thresholds can be changed with environment variables.
 5. [ ] Stop converting the whole Lua document to Rust on every frame: rebuild the snapshot only after a message is applied or a run finishes, and later send changes instead of the whole document.
 6. [ ] Add a debug overlay (toggle with `F12`) showing frame time, per-phase timings, snapshot size and runs in flight.
 7. [ ] Add a scripted `--demo` mode that drives the app through a fixed set of messages, saves a screenshot and exits. It fails if any frame exceeds the budget, so it can catch visual and speed regressions in CI. A temporary version of this was used to check the Run feature.
@@ -45,7 +45,7 @@ Restating the request with assumptions: You want the desktop application specifi
 3. [x] Normalize floating-point numbers during canonicalization so `-0.0` converts to `0` and `NaN` or `Infinity` values fail validation cleanly.
 4. [x] Implement SHA-256 digest computation over canonical JSON byte streams to produce deterministic `sha256` content identifiers.
 5. [x] Define canonical payload schemas for `text`, `code`, and `table` blocks that exclude mutable spatial metadata (`x`, `y`, `width`, `height`, `hidden`).
-6. [ ] Write unit tests verifying that identically structured tables imported from differently formatted CSV or JSON inputs produce identical SHA-256 hashes.
+6. [x] Write unit tests verifying that identically structured tables imported from differently formatted CSV or JSON inputs produce identical SHA-256 hashes.
 
 
 * Immutable [[ContentAddressedStorage]] Backend
@@ -63,17 +63,17 @@ Restating the request with assumptions: You want the desktop application specifi
 1. [x] Define the `.canvas.yaml` schema storing `version`, `title`, `viewport` state, `blocks` entries, and `arrows` connections.
 2. [x] Store `uuid`, `kind`, `role` (`have`, `want`, `derived`, `input`, `note`), `title`, `head_sha256`, `x`, `y`, `width`, `height`, and `hidden` per block entry.
 3. [x] Store `id`, `from_uuid`, `to_uuid`, and `binding` variable names per arrow entry.
-4. [ ] Implement debounced atomic saving of `.canvas.yaml` whenever a user moves, resizes, hides, wires, or commits a block.
-5. [ ] Add schema validation and helpful line-number diagnostics when loading `.canvas.yaml` files edited manually by users in external text editors.
+4. [x] Save `.canvas.yaml` atomically on a debounced background writer when the document changes. Flush committed objects before publishing the manifest; load and restore it on reopening, including IDs, layout, camera, and wiring.
+5. [ ] Add schema validation and helpful line-number diagnostics when loading `.canvas.yaml` files edited manually by users in external text editors. (Done: version, IDs, hashes, geometry, arrow references and object kind checks; YAML syntax errors include locations. Open: locations for semantic errors.)
 6. [ ] Support workspace export helpers that write snapshot CSV or JSON files into an optional `exports/` folder for external tools.
 
 
 * Tabular Ingestion and Normalization Pipeline
-1. [ ] Implement CSV ingestion with automatic delimiter detection, header extraction, and UTF-8 validation.
-2. [ ] Implement JSON table ingestion supporting both arrays of row objects and column-oriented maps of arrays.
+1. [x] Implement CSV ingestion with automatic delimiter detection, header extraction, and UTF-8 validation.
+2. [x] Implement JSON table ingestion supporting both arrays of row objects and column-oriented maps of arrays.
 3. [x] Build a type inference pass that normalizes cell values into `null`, `bool`, `int64`, `float64`, or `string` column definitions. (`content.rs`: tables typed in by users and Starlark results share one set of rules; codes like `007` stay text; showing a typed table and committing it again gives the same hash.)
 4. [x] Convert ingested tabular data into a canonical column-ordered array of row arrays (`columns` plus `rows`) prior to hashing. (Used for tables typed in by users and for Starlark results; CSV and JSON import should reuse it.)
-5. [ ] Add drag-and-drop file handling on the canvas so dropping a `.csv` or `.json` file creates a committed table block at the drop coordinates.
+5. [x] Add drag-and-drop file handling on the canvas so dropping a `.csv`, `.tsv`, or `.json` file creates a committed table block at the drop coordinates. Files are read and parsed in the background; if the platform does not report a pointer position, the table is placed at the canvas center.
 6. [ ] Build a lightweight grid editor for table blocks allowing users to edit cell values, add or rename columns, and insert or delete rows in `Edit` mode.
 
 

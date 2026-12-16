@@ -143,19 +143,32 @@ impl LuaStateEngine {
         self.lua.from_value_with(export.call(())?, FROM_LUA)
     }
 
-    pub fn restore_workspace(&self, manifest: &CanvasManifest, store: &ObjectStore) -> LuaResult<()> {
-        let mut saved = serde_json::to_value(manifest).map_err(LuaError::external)?;
-        let blocks = saved["blocks"].as_array_mut().expect("manifest blocks");
-        for (entry, block) in manifest.blocks.iter().zip(blocks) {
+    pub fn restore_workspace(
+        &self,
+        manifest: &CanvasManifest,
+        store: &ObjectStore,
+    ) -> LuaResult<()> {
+        let saved = self.lua.to_value(manifest)?;
+        let Value::Table(ref table) = saved else {
+            unreachable!("manifest is a table")
+        };
+        let blocks: Table = table.get("blocks")?;
+        for (index, entry) in manifest.blocks.iter().enumerate() {
             let object = store.read(&entry.head_sha256).map_err(LuaError::external)?;
             if object.kind != entry.kind {
-                return Err(LuaError::external(format!("object for block {} has the wrong kind", entry.uuid)));
+                return Err(LuaError::external(format!(
+                    "object for block {} has the wrong kind",
+                    entry.uuid
+                )));
             }
-            block["content"] = serde_json::to_value(content_from_payload(&object.payload))
-                .map_err(LuaError::external)?;
+            let block: Table = blocks.get(index + 1)?;
+            block.set(
+                "content",
+                self.lua.to_value(&content_from_payload(&object.payload))?,
+            )?;
         }
         let restore: Function = self.lua.globals().get("restore_workspace")?;
-        restore.call::<()>(self.lua.to_value(&saved)?)
+        restore.call::<()>(saved)
     }
 }
 
@@ -165,6 +178,16 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
         Msg::AddBlock(kind) => {
             table.set("type", "add_block")?;
             table.set("kind", block_kind_name(*kind))?;
+        }
+        Msg::ImportTable { title, data, pos } => {
+            table.set("type", "import_table")?;
+            table.set("title", title.as_str())?;
+            table.set(
+                "content",
+                content_value(lua, &BlockContent::Table(data.clone()))?,
+            )?;
+            table.set("x", pos.x)?;
+            table.set("y", pos.y)?;
         }
         Msg::AlignBlocks => table.set("type", "align_blocks")?,
         Msg::DeleteBlock(id) => {
@@ -511,6 +534,28 @@ mod tests {
             .unwrap();
 
         assert_eq!(engine.block(1).pos, original + Vec2::new(80.0, 40.0));
+    }
+
+    #[test]
+    fn aligning_blocks_uses_creation_order_after_bringing_one_to_front() {
+        let engine = test_engine();
+        engine
+            .apply_messages(&[
+                Msg::AddBlock(BlockKind::Text),
+                Msg::AddBlock(BlockKind::Text),
+                Msg::AddBlock(BlockKind::Text),
+                Msg::BringToFront(1),
+                Msg::AlignBlocks,
+            ])
+            .unwrap();
+        let snapshot = engine.snapshot().unwrap();
+        assert_eq!(
+            snapshot.blocks.iter().map(|b| b.id).collect::<Vec<_>>(),
+            vec![2, 3, 1]
+        );
+        assert_eq!(engine.block(1).pos, egui::pos2(24.0, 24.0));
+        assert_eq!(engine.block(2).pos, egui::pos2(24.0, 268.0));
+        assert_eq!(engine.block(3).pos, egui::pos2(24.0, 512.0));
     }
 
     #[test]

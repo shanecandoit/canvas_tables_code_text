@@ -209,7 +209,7 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                 ui.painter().rect_stroke(
                                     badge_rect.expand2(Vec2::new(4.0, 1.0)),
                                     3.0,
-                                    Stroke::new(1.0, color),
+                                    Stroke::new(1.0_f32, color),
                                 );
                                 ui.painter().galley(badge_rect.min, galley, color);
                                 label_clip.max.x = badge_rect.min.x - 10.0;
