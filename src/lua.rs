@@ -244,14 +244,28 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
         } => {
             table.set("type", "set_table_cell")?;
             table.set("id", *id)?;
-            table.set("row", row + 1)?;
-            table.set("column", column + 1)?;
+            table.set(
+                "row",
+                row.checked_add(1)
+                    .ok_or_else(|| LuaError::external("row index too large"))?,
+            )?;
+            table.set(
+                "column",
+                column
+                    .checked_add(1)
+                    .ok_or_else(|| LuaError::external("column index too large"))?,
+            )?;
             table.set("value", value.as_str())?;
         }
         Msg::RenameTableColumn { id, column, value } => {
             table.set("type", "rename_table_column")?;
             table.set("id", *id)?;
-            table.set("column", column + 1)?;
+            table.set(
+                "column",
+                column
+                    .checked_add(1)
+                    .ok_or_else(|| LuaError::external("column index too large"))?,
+            )?;
             table.set("value", value.as_str())?;
         }
         Msg::DragBlock { id, delta } => {
@@ -911,6 +925,27 @@ mod tests {
         assert_eq!(committed.content, editing.draft.unwrap());
         engine.apply_messages(&[Msg::AddTableRow(1)]).unwrap();
         assert_eq!(engine.block(1).content, committed.content);
+    }
+
+    #[test]
+    fn lua_projects_run_availability_and_input_guidance() {
+        let engine = test_engine();
+        engine
+            .apply_messages(&[Msg::AddBlock(BlockKind::Code)])
+            .unwrap();
+        let ready = engine.block(1);
+        assert!(ready.run_enabled);
+        assert!(ready.inputs_hint.contains("optional"));
+        engine.apply_messages(&[Msg::BeginEdit(1)]).unwrap();
+        let editing = engine.block(1);
+        assert!(!editing.run_enabled);
+        assert!(editing.run_hint.contains("Commit first"));
+        engine
+            .apply_messages(&[Msg::DiscardEdit(1), Msg::RunCode(1)])
+            .unwrap();
+        let running = engine.block(1);
+        assert!(!running.run_enabled);
+        assert_eq!(running.run_hint, "Already running");
     }
 
     #[test]

@@ -372,7 +372,10 @@ mod tests {
         let snapshot = workspace.snapshot().unwrap();
         let ctx = egui::Context::default();
         let mut messages = Vec::new();
-        let frame = |events: Vec<egui::Event>, time: f64, messages: &mut Vec<Msg>| {
+        let frame = |events: Vec<egui::Event>,
+                     time: f64,
+                     snapshot: &RenderSnapshot,
+                     messages: &mut Vec<Msg>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
                 time: Some(time),
@@ -381,11 +384,11 @@ mod tests {
             };
             ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    render(ui, ui.available_rect_before_wrap(), &snapshot, messages);
+                    render(ui, ui.available_rect_before_wrap(), snapshot, messages);
                 });
             })
         };
-        let output = frame(vec![], 1.0, &mut messages);
+        let output = frame(vec![], 1.0, &snapshot, &mut messages);
         let target = output
             .shapes
             .iter()
@@ -400,13 +403,103 @@ mod tests {
         let _ = frame(
             vec![egui::Event::PointerMoved(target), pointer(true)],
             1.1,
+            &snapshot,
             &mut messages,
         );
-        let _ = frame(vec![pointer(false)], 1.2, &mut messages);
+        let _ = frame(vec![pointer(false)], 1.2, &snapshot, &mut messages);
         assert!(
             messages
                 .iter()
                 .any(|message| matches!(message, Msg::BeginEdit(1)))
         );
+    }
+
+    #[test]
+    fn typing_in_a_table_emits_a_cell_delta() {
+        use crate::app::{BlockContent, TableData};
+        use crate::lua::Start;
+        use crate::test_support::TempWorkspace;
+        fn find(shape: &egui::Shape) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.job.text == "first" => {
+                    Some(shape.pos + shape.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find),
+                _ => None,
+            }
+        }
+        let folder = TempWorkspace::new();
+        let mut workspace = crate::workspace::Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[
+                Msg::AddBlock(BlockKind::Table),
+                Msg::BeginEdit(1),
+                Msg::SetDraft {
+                    id: 1,
+                    content: BlockContent::Table(TableData {
+                        columns: vec!["name".into()],
+                        rows: vec![vec!["first".into()]],
+                    }),
+                },
+                Msg::SetFlowMode(true),
+            ])
+            .unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+        let ctx = egui::Context::default();
+        let mut messages = Vec::new();
+        let frame = |events: Vec<egui::Event>,
+                     time: f64,
+                     snapshot: &RenderSnapshot,
+                     messages: &mut Vec<Msg>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render(ui, ui.available_rect_before_wrap(), snapshot, messages);
+                });
+            })
+        };
+        let output = frame(vec![], 1.0, &snapshot, &mut messages);
+        let target = output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape))
+            .expect("table cell");
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(
+            vec![egui::Event::PointerMoved(target), pointer(true)],
+            1.1,
+            &snapshot,
+            &mut messages,
+        );
+        let _ = frame(vec![pointer(false)], 1.2, &snapshot, &mut messages);
+        let _ = frame(
+            vec![egui::Event::Text("x".into())],
+            1.3,
+            &snapshot,
+            &mut messages,
+        );
+        assert!(messages.iter().any(|message| matches!(message,
+            Msg::SetTableCell { id: 1, row: 0, column: 0, value } if value.contains('x'))));
+        workspace.apply(&messages).unwrap();
+        messages.clear();
+        let updated = workspace.snapshot().unwrap();
+        let _ = frame(
+            vec![egui::Event::Text("y".into())],
+            1.4,
+            &updated,
+            &mut messages,
+        );
+        assert!(messages.iter().any(|message| matches!(message,
+            Msg::SetTableCell { id: 1, row: 0, column: 0, value } if value.contains('x') && value.contains('y'))));
     }
 }

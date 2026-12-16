@@ -58,7 +58,7 @@ fn stress_large_table_commit_edit_snapshot_and_render() {
     });
     let (snapshot, snapshot_time) = measure("10k snapshot", || workspace.snapshot().unwrap());
     let ctx = egui::Context::default();
-    let frame = |time| {
+    let frame = |snapshot: &crate::app::RenderSnapshot, time| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -69,11 +69,11 @@ fn stress_large_table_commit_edit_snapshot_and_render() {
         };
         ctx.run(input, |ctx| {
             let mut messages = Vec::new();
-            crate::view::render(ctx, &snapshot, "", &mut messages);
+            crate::view::render(ctx, snapshot, "", &mut messages);
         })
     };
-    let _ = frame(1.0);
-    let (output, render) = measure("10k idle canvas render", || frame(1.1));
+    let _ = frame(&snapshot, 1.0);
+    let (output, render) = measure("10k idle canvas render", || frame(&snapshot, 1.1));
     eprintln!("10k visible paint shapes: {}", output.shapes.len());
     assert!(
         output.shapes.len() < 3_000,
@@ -82,7 +82,8 @@ fn stress_large_table_commit_edit_snapshot_and_render() {
     let (_, begin_edit) = measure("10k begin edit", || {
         workspace.apply(&[Msg::BeginEdit(1)]).unwrap()
     });
-    let (_, edit) = measure("10k cell edit + snapshot", || {
+    let (_, begin_snapshot) = measure("10k begin-edit snapshot", || workspace.snapshot().unwrap());
+    let (editing, edit) = measure("10k cell edit + snapshot", || {
         workspace
             .apply(&[Msg::SetTableCell {
                 id: 1,
@@ -96,7 +97,19 @@ fn stress_large_table_commit_edit_snapshot_and_render() {
             panic!("table draft")
         };
         assert_eq!(draft.rows[9999][1], "12");
+        editing
     });
+    let _ = frame(&editing, 1.2);
+    let (output, edit_render) = measure("10k editing canvas render", || frame(&editing, 1.3));
+    assert!(
+        output.shapes.len() < 3_000,
+        "editing should render only visible rows"
+    );
+    eprintln!(
+        "estimated commit frame: {:.2} ms; edit frame: {:.2} ms",
+        (commit + snapshot_time + render).as_secs_f64() * 1000.0,
+        (edit + edit_render).as_secs_f64() * 1000.0
+    );
     if let Ok(value) = std::env::var("CANVAS_STRESS_BUDGET_MS") {
         let budget = Duration::from_secs_f64(
             value.parse::<f64>().expect("budget must be milliseconds") / 1000.0,
@@ -107,7 +120,16 @@ fn stress_large_table_commit_edit_snapshot_and_render() {
             ("snapshot", snapshot_time),
             ("idle render", render),
             ("begin edit", begin_edit),
+            (
+                "begin edit + snapshot + render",
+                begin_edit + begin_snapshot + edit_render,
+            ),
             ("cell edit + snapshot", edit),
+            (
+                "commit + snapshot + render",
+                commit + snapshot_time + render,
+            ),
+            ("edit + snapshot + render", edit + edit_render),
         ] {
             assert!(
                 duration <= budget,

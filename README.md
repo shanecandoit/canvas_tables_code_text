@@ -74,13 +74,19 @@ explain the Starlark rules and what to try.
 
 ## Architecture
 
-Elm-style split, factored into four layers:
+The document follows an Elm-style cycle: views render a read-only snapshot
+and emit typed messages; Lua applies the messages to the model, invokes the
+commit service and queues runs; Rust performs storage and worker effects,
+then sends run results back as messages. The app reuses the snapshot on idle
+frames and rebuilds it when the
+document changes. Table edits send cell or column changes rather than a copy
+of the whole draft; tables render only visible rows.
 
 - `src/app.rs` — **App shell + typed messages.** Holds the Rust render
   snapshot and defines `Msg` (`AddBlock`, `DeleteBlock`, `SetDraft`,
   `DragBlock`, `ResizeBlock`, `BeginEdit`, `CommitEdit`, `DiscardEdit`,
   `BringToFront`, `PanBy`, `Zoom`). `eframe::App::update` renders the view,
-  batches messages into Lua, then refreshes the snapshot.
+  batches messages into Lua, and refreshes the snapshot after changes.
 - `src/view.rs` — **View.** Toolbar, UI scale controls and layout as a
   function of a read-only render snapshot that emits messages; delegates
   the spatial area to canvas. The toolbar is on a layer above the blocks,
@@ -114,6 +120,20 @@ Elm-style split, factored into four layers:
   row-count, and cell differences.
 - `src/lib.rs` — public core-library modules for pipeline integrations.
 - `src/main.rs` — entry point only (module declarations + `run_native`).
+
+## Performance checks
+
+Run the opt-in 10,000-row stress test in an optimized build:
+
+```sh
+cargo test --release stress_large_table -- --ignored --nocapture
+```
+
+It reports draft transfer, commit, snapshot, cell editing and rendering times,
+and checks that rendering stays limited to visible rows. To enforce a limit
+on the measured phases and estimated frames, set for example
+`CANVAS_STRESS_BUDGET_MS=50` before the command. Results depend on the machine;
+the default test run skips this measurement.
 
 ## Canvas coordinates
 

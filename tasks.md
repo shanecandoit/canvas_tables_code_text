@@ -13,10 +13,10 @@ Done: `eframe` window with native HiDPI scale combined with the Lua zoom; bundle
 
 * UI Responsiveness and [[Watchdog]]
 Done: slow work (runs, input reads, hashing, object writes) is off the UI thread; a frame watchdog warns past 50 ms with per-phase timings and exits with a report in `logs/watchdog.log` past 2 s (thresholds set by environment variables).
-1. [ ] Stop converting the whole Lua document to Rust on every frame: rebuild the snapshot only after a message is applied or a run finishes, and later send changes instead of the whole document.
+1. [ ] Send incremental snapshot changes instead of the whole document. (Done: idle frames reuse the last snapshot; batches and finished runs invalidate it.)
 2. [ ] Add a debug overlay (toggle with `F12`) showing frame time, per-phase timings, snapshot size and runs in flight.
 3. [ ] Add a scripted `--demo` mode that drives the app through a fixed set of messages, saves a screenshot and exits. It fails if any frame exceeds the budget, so it can catch visual and speed regressions in CI.
-4. [ ] Add budget tests with large tables (10,000 rows): committing, typing and rendering must stay within the frame budget; move table typing to a worker thread if they do not.
+4. [ ] Establish repeatable frame budgets for large tables (10,000 rows) across target machines; move table typing to a worker thread if it exceeds the budget. (Done: opt-in stress test measures commits, edits, snapshots and virtualized rendering; `CANVAS_STRESS_BUDGET_MS` can enforce a limit. It is not yet a multi-machine CI guarantee.)
 
 
 * Embedded [[MluaStateEngine]] and Host Bridge
@@ -25,7 +25,7 @@ Done: sandboxed Lua VM; Lua is the sole mutable owner of blocks, drafts, camera 
 2. [ ] Maintain the authoritative in-memory document state in Lua, including viewport camera coordinates, active selection sets, tool modes, and modal dialogs.
 3. [ ] Implement an undo and redo command stack in Lua for spatial operations (moving, resizing, hiding, and wiring blocks) without mutating immutable content hashes. (Done: up to 50 block deletions and their connections can be undone in the current session; other operations and redo remain.)
 4. [ ] Move selection, tool modes, and modal state into Lua; keep Rust's document data as a generated read-only render snapshot.
-5. [ ] Move the rules still decided in Rust into Lua: `+ row` and `+ column` edit the table draft inside `canvas.rs` (make them messages); right-aligning number columns re-parses cells in `numeric_column`; the empty derived-table hint; when the Run button is enabled and its tooltips; which keys do what (send key names and let Lua map them to actions); and the minimum block size (Lua clamps to 100, `canvas.rs` to 84).
+5. [ ] Move the rules still decided in Rust into Lua: keyboard mapping and the minimum block size (Lua clamps to 100, `canvas.rs` to 84). (Done: table row, column, cell and header edits are messages handled by Lua; Lua chooses Run availability, Run/Input hints and the empty-table hint. Numeric-column metadata uses the shared Rust table parser once per snapshot.)
 
 
 * RFC 8785 [[CanonicalJson]] and Identity Generator
