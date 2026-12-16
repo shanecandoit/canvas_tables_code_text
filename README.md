@@ -27,6 +27,14 @@ explain the Starlark rules and what to try.
 ## Controls
 
 - **Add blocks:** use `+ Text`, `+ Code`, or `+ Table` in the toolbar
+- **Views:** use **Canvas** for free placement or **Flow** for a scrollable,
+  dependency-ordered stack. Flow keeps the same blocks, editing and Run
+  controls without changing their canvas positions. Hover a connection to
+  highlight its endpoints and see its binding; long connections use a gutter
+- **Fit all:** fit the freeform canvas into the window. Click a compact block
+  or **Actual size** to return to full size
+- **New canvas / example:** use the **File** menu. Replacing the current
+  canvas asks for confirmation
 - **Import tables:** drop a CSV, TSV, or JSON file on the canvas. JSON can
   contain row objects or column arrays; the file name becomes the table title
 - **Move:** drag a block by its title bar; blocks can cross the origin
@@ -34,11 +42,14 @@ explain the Starlark rules and what to try.
   `Space` + left-drag, or scroll over the canvas
 - **Find off-screen blocks:** faint arrows at the canvas edge point toward
   blocks outside the current view
-- **Zoom:** disabled for now
+- **Zoom:** Fit all changes canvas zoom; mouse-wheel zoom is not yet available
 - **Resize:** drag the diagonal grip at a block's bottom-right corner
 - **Edit:** click the `✏` button; `Ctrl+Enter` commits and `Esc` discards.
   Every commit saves an immutable revision under `.objects/` and shows its
   short hash in the block's title bar
+- **Delete:** confirm the deletion, then use **Undo delete** or `Ctrl+Z`
+  (Cmd+Z on macOS) to restore deleted blocks and their connections during
+  the current session. The shortcut is available when no block is being edited
 - **Edit tables:** use `+ row` and `+ column` while editing a table block.
   On commit, cells are typed: empty is null, then `true`/`false`, whole
   numbers, decimals, otherwise text. Codes like `007` stay text
@@ -58,7 +69,7 @@ explain the Starlark rules and what to try.
   shows `✓ VERIFIED`, and so does the want table
 - **UI size:** the `− 100% +` control at the bottom right, or `Ctrl+Plus`,
   `Ctrl+Minus` and `Ctrl+0`
-- **Screenshot:** click **Screenshot** in the toolbar; PNG files are saved to
+- **Screenshot:** choose **File → Screenshot**; PNG files are saved to
   `screenshots/` relative to the directory where the app was launched
 
 ## Architecture
@@ -77,6 +88,8 @@ Elm-style split, factored into four layers:
 - `src/canvas.rs` — **Canvas view and transforms.** Converts the Lua camera
   snapshot to screen coordinates, draws the grid/origin, detects gestures,
   and renders blocks while emitting messages; it does not own document state.
+- `src/flow.rs` — **Flow view.** Renders the Lua dependency order as cards,
+  with connection paths in the gaps and a gutter for longer edges.
 - `src/lua.rs` + `lua/` — **Lua VM and reducer.** Lua owns the document,
   run queue, UI scale and view projections. `app.lua` routes messages,
   `blocks.lua` manages blocks, and `dataflow.lua` handles connections and
@@ -107,8 +120,8 @@ Elm-style split, factored into four layers:
 Blocks live at unbounded world coordinates and may cross `(0, 0)`. Dragging
 the origin handle pans the camera, moving every block together on screen
 without changing its world position. Blocks outside the viewport remain on
-the canvas; faint edge arrows point toward them. Zoom can be re-enabled when
-large canvases need closer inspection.
+the canvas; faint edge arrows point toward them. **Fit all** zooms to the
+visible blocks; **Actual size** returns to full scale.
 
 ## Persistence
 

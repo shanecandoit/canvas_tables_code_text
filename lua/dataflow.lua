@@ -216,15 +216,19 @@ return function(document, blocks, set_run, plural)
     end
 
     local function delete_block(id)
+        local deleted
         for index, block in ipairs(document.blocks) do
             if block.id == id then
+                deleted = { block = block, index = index, arrows = {} }
                 table.remove(document.blocks, index)
                 break
             end
         end
+        if not deleted then return end
         for index = #document.arrows, 1, -1 do
             local arrow = document.arrows[index]
             if arrow.from == id or arrow.to == id then
+                table.insert(deleted.arrows, 1, { index = index, arrow = arrow })
                 local downstream = find_block(arrow.to)
                 if downstream and downstream.kind == "code" then
                     mark_stale(downstream)
@@ -237,6 +241,38 @@ return function(document, blocks, set_run, plural)
                 table.remove(document.run_requests, index)
             end
         end
+        table.insert(document.deleted_history, deleted)
+        if #document.deleted_history > 50 then table.remove(document.deleted_history, 1) end
+        document.notice = "Block deleted. Use Undo delete to restore it."
+    end
+
+    local function undo_delete()
+        local deleted = document.deleted_history[#document.deleted_history]
+        if not deleted then return end
+        table.insert(document.blocks, math.min(deleted.index, #document.blocks + 1), deleted.block)
+        local inserted = {}
+        for _, saved in ipairs(deleted.arrows) do
+            local arrow = saved.arrow
+            if not find_block(arrow.from) or not find_block(arrow.to) or reaches(arrow.to, arrow.from) then
+                for index = #document.arrows, 1, -1 do
+                    if inserted[document.arrows[index].id] then table.remove(document.arrows, index) end
+                end
+                for index, block in ipairs(document.blocks) do
+                    if block.id == deleted.block.id then table.remove(document.blocks, index); break end
+                end
+                document.notice = "Cannot restore this block: its connections no longer fit the current graph."
+                return
+            end
+            table.insert(document.arrows, math.min(saved.index, #document.arrows + 1), arrow)
+            inserted[arrow.id] = true
+        end
+        table.remove(document.deleted_history)
+        if deleted.block.run and deleted.block.run.status == "running" then set_run(deleted.block, "stale") end
+        for _, saved in ipairs(deleted.arrows) do
+            local target = find_block(saved.arrow.to)
+            if target and target.kind == "code" then mark_stale(target) end
+        end
+        document.notice = "Block restored."
     end
 
     -- Hand queued runs to Rust: hashes only, so the worker reads the committed
@@ -279,6 +315,7 @@ return function(document, blocks, set_run, plural)
         run_code = run_code,
         run_finished = run_finished,
         delete_block = delete_block,
+        undo_delete = undo_delete,
         take_run_requests = take_run_requests,
     }
 end

@@ -20,6 +20,13 @@ pub fn render(
     msgs: &mut Vec<Msg>,
 ) -> egui::Rect {
     read_scale_shortcuts(ctx, msgs);
+    if model.can_undo_delete && !model.blocks.iter().any(|block| block.edit_mode) {
+        ctx.input(|input| {
+            if input.modifiers.command && input.key_pressed(Key::Z) {
+                msgs.push(Msg::UndoDelete);
+            }
+        });
+    }
     let toolbar_bottom = render_toolbar(ctx, model, msgs);
 
     let mut canvas_rect = egui::Rect::NOTHING;
@@ -105,9 +112,18 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
     if ui.button("+ Table").clicked() {
         msgs.push(Msg::AddBlock(BlockKind::Table));
     }
+    if model.can_undo_delete
+        && ui
+            .button("Undo delete")
+            .on_hover_text("Restore the last deleted block (Ctrl+Z)")
+            .clicked()
+    {
+        msgs.push(Msg::UndoDelete);
+    }
     if ui
-        .button("Align")
+        .add_enabled(!model.flow_mode, egui::Button::new("Align"))
         .on_hover_text("Stack blocks by creation order with one grid gap")
+        .on_disabled_hover_text("Switch to Canvas to change spatial positions")
         .clicked()
     {
         msgs.push(Msg::AlignBlocks);
@@ -152,20 +168,24 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
 }
 
 fn render_status(ctx: &egui::Context, model: &RenderSnapshot, status_message: &str) {
-    let message = if !status_message.is_empty() {
-        Some(status_message)
-    } else {
-        model.notice.as_deref()
-    };
-    if let Some(message) = message {
+    if !status_message.is_empty() || model.notice.is_some() {
         egui::Area::new(egui::Id::new("status"))
             .order(egui::Order::Foreground)
             .anchor(Align2::LEFT_BOTTOM, Vec2::new(12.0, -12.0))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(message).color(egui::Color32::from_rgb(230, 180, 80)),
-                    );
+                    if !status_message.is_empty() {
+                        ui.label(
+                            egui::RichText::new(status_message)
+                                .color(egui::Color32::from_rgb(230, 180, 80)),
+                        );
+                    }
+                    if let Some(notice) = &model.notice {
+                        ui.label(
+                            egui::RichText::new(notice)
+                                .color(egui::Color32::from_rgb(230, 180, 80)),
+                        );
+                    }
                 });
             });
     }

@@ -27,7 +27,7 @@ Restating the request with assumptions: You want the desktop application specifi
 2. [ ] Expose typed Rust userdata handles and FFI functions to Lua for reading objects, committing revisions, parsing tables, and dispatching Starlark jobs. (Done: `store:commit`, which also types tables, `host.new_uuid`, `host.binding_name`, the run queue Rust drains with `take_run_requests`, and `require` for the embedded `lua/example.lua` and `lua/snippets.lua`, with errors that name the file and line. Open: reading objects from Lua.)
 3. [ ] Maintain the authoritative in-memory document state in Lua, including viewport camera coordinates, active selection sets, tool modes, and modal dialogs.
 4. [x] Build a clean command queue between Lua and Rust so UI mutations batch cleanly within a single frame tick.
-5. [ ] Implement an undo and redo command stack in Lua for spatial operations (moving, resizing, hiding, and wiring blocks) without mutating immutable content hashes.
+5. [ ] Implement an undo and redo command stack in Lua for spatial operations (moving, resizing, hiding, and wiring blocks) without mutating immutable content hashes. (Done: up to 50 block deletions and their connections can be undone in the current session; other operations and redo remain.)
 6. [x] Add error boundary handling around `mlua` calls to surface runtime script errors in a non-crashing status bar toast.
 7. [x] Make Lua the sole mutable owner of blocks, drafts, and camera state; pass typed messages in batches and render read-only Rust snapshots.
 8. [ ] Move selection, tool modes, and modal state into Lua; keep Rust's document data as a generated read-only render snapshot.
@@ -104,7 +104,7 @@ Restating the request with assumptions: You want the desktop application specifi
 3. [x] Run a depth-first reachability check in Lua before finalizing any arrow so cyclic dependencies are blocked with a visual warning.
 4. [ ] Auto-generate sanitized Starlark parameter identifiers for new `table -> code` arrows from the source table title and allow inline renaming of `binding` labels. (Done in Lua: blocks have titles, a table titled `Orders` is `inputs.orders`, names are made unique per Code block with `_2`, and untitled tables are `table_<id>`. Open: editing titles in the UI and renaming bindings.)
 5. [x] Support multi-output routing from a single `code` block to multiple `derived` table blocks using named output keys.
-6. [ ] Highlight upstream and downstream dependency chains when hovering or selecting a block or arrow.
+6. [ ] Highlight upstream and downstream dependency chains when hovering or selecting a block or arrow. (Done: hover a connection to highlight both endpoints and show its binding. Open: whole dependency chains.)
 
 
 * Hermetic [[StarlarkRuntime]] Execution Worker
@@ -141,16 +141,16 @@ What users expect, taken from code editors and notebooks: code is top-left align
 16. [x] When `transform` returns a dict of tables, create one derived block per key, titled with the key.
 17. [x] Add a starter snippets menu (keep matching rows, add a computed column, group and sum, join two tables, split into two tables) that writes plain `for` loops, so the no-recursion rule is easy to follow. Starters live in `lua/snippets.lua`, use the connected tables' names and pick number or text columns from their cells; with nothing connected they use example names and a comment says what to change. A test runs every starter on two pairs of tables.
 18. [ ] Grow a Code block to fit its lines, up to a maximum height, and keep the footer and error panel inside the block when it is resized.
-19. [ ] Show binding labels on short arrows: when blocks are close together, the label is hidden behind them (for example `table_3` with a 34 px gap). The example canvas leaves a 48-unit gap so its labels show.
+19. [ ] Show binding labels on short arrows. (Done: vertically stacked blocks use top/bottom anchors with labels in the gap; hovering any connection shows its binding. Open: labels that do not fit between overlapping horizontal blocks.)
 
 
 * Topological [[LinearView]] Layout Solver
-1. [ ] Add a top toolbar toggle switching smoothly between [[SpatialCanvas]] and [[LinearView]] over the exact same in-memory document state.
-2. [ ] Implement a longest-path topological rank solver in Lua that assigns `rank 0` to source input tables, intermediate ranks to dependent `code` blocks, and final ranks to output and `want` tables.
+1. [ ] Add a top toolbar toggle switching smoothly between [[SpatialCanvas]] and [[LinearView]] over the exact same in-memory document state. (Canvas / Flow toggle works without moving saved blocks; transition is instant.)
+2. [x] Implement a longest-path topological rank solver in Lua that orders source tables, dependent code, and terminal output / `want` tables.
 3. [ ] Group `text` annotation blocks directly adjacent to the blocks they document inside the vertical flow.
-4. [ ] Render a responsive centered single-column layout where input tables appear at the top, Starlark code blocks sit in the middle, and output tables appear below.
-5. [ ] Draw faint low-contrast vertical Bezier lines (`1.5px` stroke at `20%` opacity) connecting output ports on upper cards to input ports on lower cards.
-6. [ ] Keep inline editing, `CommitGate` controls, and live execution active inside [[LinearView]] without altering saved spatial `(x, y)` coordinates.
+4. [x] Render a responsive centered, scrollable Flow view ordered by dependencies, with compact titled cards and status.
+5. [x] Draw vertical connections in the gaps and route longer connections through a side gutter. Hover a connection to highlight its endpoints and show its binding.
+6. [x] Keep inline editing, `CommitGate` controls, and live execution active inside [[LinearView]] without altering saved spatial `(x, y)` coordinates.
 
 
 * Verification and [[HaveWantContract]] Diff Engine
@@ -168,14 +168,14 @@ What makes the app easy to pick up and comfortable for long sessions. As elsewhe
 2. [x] Add UI scale controls (`− 100% +`) at the bottom right, with `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`. Lua owns the scale and its steps (67% to 200%); egui's own keyboard zoom is off so the two cannot disagree.
 3. [x] Open on a sample canvas (`lua/example.lua`): Orders and Products tables; Code blocks for line totals, revenue by category (a join) and a split into two tables, which run as the window opens; a want table the line totals match (`✓ VERIFIED`); an exercise that fails until a column name is fixed; and notes on the Starlark rules and what to try. Tests check that every sample runs and that the exercise fails at the line its comment names.
 4. [ ] Remember the UI scale, window size and camera between sessions (with the `.canvas.yaml` viewport, [[YamlManifest]] task 4).
-5. [ ] Add "New canvas" and "Load example" actions; today the example only appears at startup, and a canvas with every block deleted is just dots. Show a short hint with the `+` buttons on an empty canvas.
+5. [x] Add confirmed "New canvas" and "Load example" actions in File, and a hint with the `+` buttons on an empty canvas. Old in-flight results are ignored after replacement.
 6. [ ] Add a shortcuts overlay (`F1` or a `?` button) listing `Ctrl+Enter`, `Ctrl+Shift+Enter`, `Esc`, `Ctrl+Plus` / `Ctrl+Minus` / `Ctrl+0`, `Space`+drag and scrolling, so they can be found without the README.
 7. [ ] Edit a block's title in place (double-click the header). Ask before renaming the `inputs.<name>` it feeds, since code refers to it.
-8. [ ] Add tooltips to the header buttons (`×` delete, `✏` edit, `✓` commit), and make delete undoable (with the undo stack, [[MluaStateEngine]] task 5) or ask first for blocks with content; today it deletes at once.
-9. [ ] Add a "Fit all" button that pans to show every block, and make the off-screen edge arrows clickable to jump to their block. Merge edge arrows that overlap: blocks stacked straight below each other draw `#9` and `#10` on top of each other.
+8. [x] Add tooltips to the header buttons (`×` delete, `✏` edit, `✓` commit), ask before deleting, and offer Undo delete (or Cmd/Ctrl+Z) during the current session.
+9. [ ] Add a "Fit all" button that pans to show every block, and make the off-screen edge arrows clickable to jump to their block. Merge edge arrows that overlap. (Done: Fit all zooms and pans, with compact cards and an Actual size control. Open: clickable and merged edge arrows.)
 10. [ ] Size derived tables to their rows when a run creates or changes them, up to a limit, so short results don't leave empty space and long ones show that they scroll.
 11. [ ] Give every status a symbol as well as a color (`out of date` and `failed` have none, unlike `✓ done`), and check text and badge colors for contrast against the dark background.
-12. [ ] Move notices and errors out of the crowded right end of the toolbar into a status bar at the bottom left, and fade notices after a few seconds instead of clearing them on the next click.
+12. [ ] Move notices and errors out of the crowded right end of the toolbar into a status bar at the bottom left, and fade notices after a few seconds instead of clearing them on the next click. (Done: bottom-left status; timed fading is still open.)
 13. [ ] Copy a table as tab-separated text to paste into a spreadsheet, and paste tab-separated or CSV text from the clipboard as a new table.
 14. [ ] Show column types under table headers (`int`, `float`, `text`), so users can see why `007` stays text and `4` became a number.
 15. [ ] Make the resize grip and header buttons larger targets and show the resize cursor on hover; at small UI scales they are hard to hit.

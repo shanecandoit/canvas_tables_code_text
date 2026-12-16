@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canvas Text Boxes — User Guide</title>
+<style>
+  :root {
+    --background: #F6F7F8;
+    --card: #FFFFFF;
+    --text: #18212B;
+    --muted: #5B6772;
+    --primary: #0868E0;
+    --primary-dark: #05489C;
+    --line: #DDE3E8;
+    --code-bg: #EEF1F4;
+    --ok: #1E7F4F;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--text);
+    font-family: "Helvetica Neue", Helvetica, -apple-system, Arial, sans-serif;
+    line-height: 1.55;
+  }
+  header {
+    background: var(--text);
+    color: #fff;
+    padding: 40px 24px 32px;
+  }
+  header h1 { margin: 0 0 8px; font-size: 30px; }
+  header p { margin: 0; color: #C7CED6; max-width: 760px; }
+  .wrap {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 24px;
+  }
+  nav.toc {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin: -28px auto 24px;
+    position: relative;
+  }
+  nav.toc strong { display: block; margin-bottom: 6px; }
+  nav.toc a {
+    color: var(--primary);
+    text-decoration: none;
+    margin-right: 14px;
+    white-space: nowrap;
+    line-height: 2;
+  }
+  nav.toc a:hover { text-decoration: underline; }
+  section {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin-bottom: 20px;
+  }
+  h2 {
+    margin: 0 0 12px;
+    font-size: 21px;
+    color: var(--primary-dark);
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 8px;
+  }
+  h3 { margin: 18px 0 6px; font-size: 16px; }
+  p { margin: 8px 0; }
+  ul { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  code, kbd {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.92em;
+    background: var(--code-bg);
+    border-radius: 4px;
+  }
+  code { padding: 1px 6px; }
+  pre {
+    background: var(--text);
+    color: #E8EDF2;
+    padding: 14px 16px;
+    border-radius: 8px;
+    overflow-x: auto;
+  }
+  pre code { background: none; color: inherit; padding: 0; }
+  kbd {
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    padding: 1px 7px;
+    background: #fff;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 10px 0;
+  }
+  th, td {
+    border: 1px solid var(--line);
+    padding: 8px 12px;
+    text-align: left;
+    vertical-align: top;
+  }
+  th { background: var(--code-bg); }
+  .tip {
+    border-left: 4px solid var(--primary);
+    background: #EDF4FD;
+    padding: 10px 14px;
+    border-radius: 0 8px 8px 0;
+    margin: 12px 0;
+  }
+  .tip strong { color: var(--primary-dark); }
+  .verified { color: var(--ok); font-weight: 600; }
+  footer {
+    text-align: center;
+    color: var(--muted);
+    padding: 8px 0 32px;
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Canvas Text Boxes — User Guide</h1>
+  <p>A spatial workspace where you can jot down notes, run small Starlark programs,
+  and turn tables into new tables — all on one pannable canvas, with every change
+  saved as an immutable, verifiable revision.</p>
+</header>
+
+<nav class="toc">
+  <strong>Contents</strong>
+  <a href="#quickstart">Quick start</a>
+  <a href="#tour">The example canvas</a>
+  <a href="#blocks">The three block types</a>
+  <a href="#navigate">Moving &amp; panning</a>
+  <a href="#editing">Editing &amp; commits</a>
+  <a href="#tables">Working with tables</a>
+  <a href="#running">Running code</a>
+  <a href="#verify">Have / Want verification</a>
+  <a href="#shortcuts">Keyboard shortcuts</a>
+  <a href="#saving">Saving &amp; your files</a>
+  <a href="#troubleshooting">Troubleshooting</a>
+</nav>
+
+<div class="wrap">
+
+<section id="quickstart">
+  <h2>1. Quick start</h2>
+  <p>Run the app from the project directory:</p>
+  <pre><code>make run        # or: cargo run</code></pre>
+  <p>A brand-new workspace opens on the <strong>example canvas</strong>, which
+  demonstrates every feature (see below). Reopening the same folder restores
+  exactly what you had — layout, viewport, and all committed block content.</p>
+  <div class="tip"><strong>Where am I?</strong> Your canvas lives in the folder
+  you launch the app from. Two files matter: the human-readable
+  <code>.canvas.yaml</code> (layout and pointers to content) and the
+  <code>.objects/</code> store (immutable revisions). Copy the folder to copy
+  or share the whole workspace.</div>
+</section>
+
+<section id="tour">
+  <h2>2. Tour of the example canvas</h2>
+  <ul>
+    <li><strong>Notes</strong> at the top explain the Starlark rules and what to try.</li>
+    <li><strong>Orders</strong> and <strong>Products</strong> tables hold the sample data.</li>
+    <li><strong>Three Code blocks</strong> run as soon as the window opens: line totals,
+        revenue by category (a join), and a split into two tables. They show their
+        row/column counts and run time.</li>
+    <li>A <strong>want table</strong> holds the expected line totals; when a derived
+        table matches it exactly, both show <span class="verified">✓ VERIFIED</span>.</li>
+    <li>An <strong>exercise</strong> at the bottom intentionally fails until you fix a
+        column name — a good first “run it and watch the error” task.</li>
+  </ul>
+  <p>Try this first: press the pencil button on the <strong>Orders</strong> table,
+  change a quantity, and commit with <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. The Code
+  blocks that read Orders turn “out of date” until you run them again.</p>
+</section>
+
+<section id="blocks">
+  <h2>3. The three block types</h2>
+  <p>Use the <strong>+ Text</strong>, <strong>+ Code</strong>, and <strong>+ Table</strong>
+  buttons in the toolbar to add blocks. Every block has a title bar showing its type,
+  a short content hash (like <code>6c97f01f</code>), and a pencil <strong>✏</strong> button.</p>
+  <table>
+    <tr><th>Block</th><th>What it holds</th><th>How you use it</th></tr>
+    <tr><td><strong>Text</strong></td><td>Plain notes</td><td>Explain your canvas, record findings, leave TODOs.</td></tr>
+    <tr><td><strong>Table</strong></td><td>Rows and columns</td><td>Import from CSV/TSV/JSON, edit cells, or receive results from Code blocks.</td></tr>
+    <tr><td><strong>Code</strong></td><td>A Starlark <code>transform(inputs)</code> function</td><td>Read connected tables as inputs and produce a new table.</td></tr>
+  </table>
+</section>
+
+<section id="navigate">
+  <h2>4. Moving, panning, and resizing</h2>
+  <h3>Move a block</h3>
+  <p>Drag it by its title bar. Blocks live at unbounded coordinates and can freely
+  cross the origin.</p>
+  <h3>Move the canvas (pan)</h3>
+  <ul>
+    <li>Scroll over the canvas, or</li>
+    <li>hold <kbd>Space</kbd> and left-drag, or middle-drag, or</li>
+    <li>drag the blue <strong>(0, 0)</strong> origin handle.</li>
+  </ul>
+  <p>Panning moves the camera, never the blocks’ positions.</p>
+  <h3>Find lost blocks</h3>
+  <p>Faint arrows at the edge of the window point toward any block outside the
+  current view. Follow one, or pan back to the origin.</p>
+  <h3>Resize</h3>
+  <p>Drag the diagonal grip at a block’s bottom-right corner.</p>
+</section>
+
+<section id="editing">
+  <h2>5. Editing blocks and immutable commits</h2>
+  <p>Blocks are edited through an explicit two-step lifecycle so stray keystrokes
+  can never corrupt your data:</p>
+  <ol>
+    <li>Click the <strong>✏</strong> button on a block to edit it. You are now working on
+        a <em>draft</em>; nothing downstream sees it yet.</li>
+    <li>Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to <strong>commit</strong>, or
+        <kbd>Esc</kbd> to <strong>discard</strong> the draft and keep the committed version.</li>
+  </ol>
+  <p>Every commit saves a new <strong>immutable revision</strong> under
+  <code>.objects/</code> and updates the short hash in the block’s title bar.
+  Committing content that hasn’t changed writes nothing. A failed commit (for example,
+  duplicate column names in a table) keeps your draft open and explains why.</p>
+</section>
+
+<section id="tables">
+  <h2>6. Working with tables</h2>
+  <h3>Importing data</h3>
+  <p>Drag a <strong>.csv</strong>, <strong>.tsv</strong>, or <strong>.json</strong> file
+  from Finder onto the canvas. A table block appears at the drop location, titled after
+  the file. JSON may be a list of row objects or column-oriented arrays.</p>
+  <h3>Editing</h3>
+  <p>While a table block is in edit mode you can use the <strong>+ row</strong> and
+  <strong>+ column</strong> buttons. On commit, every cell is typed automatically:</p>
+  <ul>
+    <li>empty → null</li>
+    <li><code>true</code> / <code>false</code> → boolean</li>
+    <li>whole numbers → integers, then decimals → floats</li>
+    <li>everything else → text. Values like <code>007</code> deliberately stay text.</li>
+  </ul>
+  <p>Typing is deterministic: the same table always produces the same content hash,
+  so two imports with identical schema and values are recognized as identical.</p>
+</section>
+
+<section id="running">
+  <h2>7. Running code blocks</h2>
+  <p>Every Code block defines one function:</p>
+  <pre><code>def transform(inputs):
+    return table(columns=["a", "b"], rows=[[1, 2]])</code></pre>
+  <h3>Give a code block inputs</h3>
+  <ul>
+    <li>Open the block’s <strong>Inputs</strong> menu and tick the tables it should read.</li>
+    <li>A table is referenced by its title: the table titled “Orders” is
+        <code>inputs.orders</code>. Untitled tables are <code>inputs.table_&lt;id&gt;</code>.</li>
+    <li>The line above the code lists each input’s rows and columns.</li>
+  </ul>
+  <h3>Run it</h3>
+  <p>Press <strong>▶ Run</strong> in the block footer, or edit the code and press
+  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> to commit <em>and</em> run in one
+  step. The result is written to a derived table to the right; returning a dict of
+  tables creates one derived table per key. The footer shows row and column counts
+  and the run time; errors appear under the code with the line number.</p>
+  <h3>Starter programs</h3>
+  <p>The <strong>Snippets</strong> menu replaces the draft with a ready-made starter
+  (keep rows, add a column, group and sum, join, split), already wired to the names
+  and columns of your connected tables. <kbd>Esc</kbd> brings back the committed code.</p>
+  <h3>Language rules</h3>
+  <ul>
+    <li>Starlark is deterministic Python-like syntax: loop over rows with <code>for</code>, no <code>while</code>, no recursion, no <code>load()</code>.</li>
+    <li>Runs happen on background threads, so the canvas never freezes.</li>
+    <li>Same code + same inputs → same result, cached for repeat runs.</li>
+  </ul>
+</section>
+
+<section id="verify">
+  <h2>8. Have / Want verification</h2>
+  <p>A common workflow: you have messy data (“have”), you write code to transform it,
+  and someone supplies the expected result (“want”). Because tables are content-hashed,
+  the app can compare them exactly.</p>
+  <p>When a derived table’s hash equals a want table’s hash, both display
+  <span class="verified">✓ VERIFIED</span>. No match means your code (or your data)
+  needs another look — a mismatch is a precise, reproducible signal, not a vibe.</p>
+</section>
+
+<section id="shortcuts">
+  <h2>9. Keyboard shortcuts</h2>
+  <table>
+    <tr><th>Shortcut</th><th>Action</th></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Commit the block being edited</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Discard the draft, keep the committed version</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Commit a Code block and run it</td></tr>
+    <tr><td><kbd>Space</kbd> + drag</td><td>Pan the canvas</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>UI size up / down / reset (also the − 100% + control, bottom right)</td></tr>
+  </table>
+  <p>Mouse: drag a title bar to move a block; drag the grip to resize; scroll or
+  middle-drag to pan; drag the blue origin handle to pan; drop files anywhere on the
+  canvas to import them.</p>
+</section>
+
+<section id="saving">
+  <h2>10. Saving &amp; your files</h2>
+  <p>Saving is continuous and automatic — there is no Save button.</p>
+  <table>
+    <tr><th>File / folder</th><th>What it is</th></tr>
+    <tr><td><code>.canvas.yaml</code></td><td>Human-readable manifest: block titles, roles, positions, viewport, and pointers to content. Safe to inspect or hand-edit.</td></tr>
+    <tr><td><code>.objects/sha256/…</code></td><td>Immutable content-addressed store. Every committed revision is a read-only file named by its SHA-256 hash. Never edit these by hand.</td></tr>
+    <tr><td><code>screenshots/</code></td><td>Where the toolbar’s <strong>Screenshot</strong> button saves PNGs (relative to where you launched the app).</td></tr>
+    <tr><td><code>logs/watchdog.log</code></td><td>Performance reports if frames ever get stuck.</td></tr>
+  </table>
+  <div class="tip"><strong>Share a workspace?</strong> Copy the whole folder. Because
+  identical content always hashes identically, duplicated workspaces stay consistent,
+  and re-running the same code gives byte-identical results.</div>
+</section>
+
+<section id="troubleshooting">
+  <h2>11. Troubleshooting &amp; tips</h2>
+  <ul>
+    <li><strong>A Code block says “out of date.”</strong> One of its input tables changed
+        since the last run. Open the block and run it again.</li>
+    <li><strong>My commit was rejected.</strong> Read the notice — usually duplicate column
+        names in a table. The draft is preserved so you can fix and retry.</li>
+    <li><strong>A block disappeared.</strong> Look for faint edge arrows pointing off-screen.</li>
+    <li><strong>Text looks small or large.</strong> Use the <strong>− 100% +</strong>
+        control at the bottom right or <kbd>Ctrl</kbd>+<kbd>+</kbd>/<kbd>-</kbd>/<kbd>0</kbd>.</li>
+    <li><strong>Something feels slow.</strong> The watchdog logs slow frames to
+        <code>logs/watchdog.log</code>; thresholds can be tuned with
+        <code>CANVAS_WATCHDOG_WARN_MS</code> and <code>CANVAS_WATCHDOG_STUCK_MS</code>.</li>
+  </ul>
+</section>
+
+</div>
+
+<footer>Canvas Text Boxes — user guide</footer>
+
+</body>
+</html>

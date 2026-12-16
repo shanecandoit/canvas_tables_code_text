@@ -170,10 +170,11 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                         Color32::from_gray(220),
                     );
                     if response
-                        .on_hover_text("Click to return to full size")
+                        .on_hover_text("Click to focus this block at full size")
                         .clicked()
                     {
-                        msgs.push(Msg::ActualSize {
+                        msgs.push(Msg::FocusBlock {
+                            id: b.id,
                             width: rect.width(),
                             height: rect.height(),
                         });
@@ -680,6 +681,10 @@ fn draw_arrows(painter: &egui::Painter, viewport: Rect, camera: &Camera, model: 
         .iter()
         .map(|block| screen_rect(block).right())
         .fold(f32::NEG_INFINITY, f32::max);
+    let leftmost = visible
+        .iter()
+        .map(|block| screen_rect(block).left())
+        .fold(f32::INFINITY, f32::min);
     let mut routes = Vec::new();
     for (index, arrow) in model.arrows.iter().enumerate() {
         let (Some(from), Some(to)) = (
@@ -716,9 +721,21 @@ fn draw_arrows(painter: &egui::Painter, viewport: Rect, camera: &Camera, model: 
                     && r.right() > start.x.min(end.x)
             });
             if blocked {
-                let x = rightmost + 24.0 + (index % 8) as f32 * 9.0;
-                let start = a.right_center();
-                let end = b.right_center();
+                let use_right = viewport.right() - rightmost >= leftmost - viewport.left();
+                let lane = 16.0 + (index % 8) as f32 * 9.0;
+                let (x, start, end) = if use_right {
+                    (
+                        (rightmost + lane).min(viewport.right() - 4.0),
+                        a.right_center(),
+                        b.right_center(),
+                    )
+                } else {
+                    (
+                        (leftmost - lane).max(viewport.left() + 4.0),
+                        a.left_center(),
+                        b.left_center(),
+                    )
+                };
                 (
                     vec![start, Pos2::new(x, start.y), Pos2::new(x, end.y), end],
                     false,
@@ -912,19 +929,24 @@ fn draw_offscreen_indicators(
 
 fn draw_grid_and_origin(painter: &egui::Painter, rect: &Rect, camera: &Camera) {
     let origin = camera.origin_screen(rect.min);
-    let world_min = (rect.min - origin) / camera.zoom;
-    let mut wx = (world_min.x / 24.0).floor() * 24.0;
-    while origin.x + wx * camera.zoom < rect.max.x {
-        let mut wy = (world_min.y / 24.0).floor() * 24.0;
-        while origin.y + wy * camera.zoom < rect.max.y {
+    // Keep the projected grid sparse when Fit all zooms far out.
+    let mut step = 24.0;
+    while step * camera.zoom < 16.0 {
+        step *= 2.0;
+    }
+    let screen_step = step * camera.zoom;
+    let mut x = rect.min.x - (rect.min.x - origin.x).rem_euclid(screen_step);
+    while x < rect.max.x {
+        let mut y = rect.min.y - (rect.min.y - origin.y).rem_euclid(screen_step);
+        while y < rect.max.y {
             painter.circle_filled(
-                Pos2::new(origin.x + wx * camera.zoom, origin.y + wy * camera.zoom),
+                Pos2::new(x, y),
                 (1.0 * camera.zoom).max(0.5),
                 Color32::from_gray(70),
             );
-            wy += 24.0;
+            y += screen_step;
         }
-        wx += 24.0;
+        x += screen_step;
     }
 
     let axis = Stroke::new(1.0_f32, Color32::from_gray(90));

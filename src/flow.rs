@@ -52,7 +52,27 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                         .show(ui, |ui| {
                             ui.set_width((width - 20.0).max(140.0));
                             ui.horizontal(|ui| {
-                                ui.strong(&block.label);
+                                let kind = match block.kind {
+                                    BlockKind::Text => "Text",
+                                    BlockKind::Code => "Code",
+                                    BlockKind::Table => "Table",
+                                };
+                                let heading = match block
+                                    .title
+                                    .as_deref()
+                                    .filter(|title| !title.is_empty())
+                                {
+                                    Some(title) => format!("{title}  ·  {kind} #{}", block.id),
+                                    None => format!("{kind} #{}", block.id),
+                                };
+                                let label_width = (ui.available_width()
+                                    - if block.badge.is_some() { 100.0 } else { 0.0 })
+                                .max(40.0);
+                                ui.add_sized(
+                                    [label_width, 20.0],
+                                    egui::Label::new(RichText::new(heading).strong()).truncate(),
+                                )
+                                .on_hover_text(&block.label);
                                 if let Some(badge) = &block.badge {
                                     ui.label(
                                         RichText::new(&badge.text)
@@ -94,8 +114,11 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                             });
                             ui.separator();
                             for line in &block.input_strip {
-                                ui.label(RichText::new(line).monospace().small())
-                                    .on_hover_text(line);
+                                ui.add(
+                                    egui::Label::new(RichText::new(line).monospace().small())
+                                        .truncate(),
+                                )
+                                .on_hover_text(line);
                             }
                             let content = if block.edit_mode {
                                 block.draft.as_ref().unwrap_or(&block.content)
@@ -157,6 +180,24 @@ pub(crate) fn distance_to_segment(point: Pos2, a: Pos2, b: Pos2) -> f32 {
     point.distance(a + ab * t)
 }
 
+fn route_between(from: Rect, to: Rect, direct: bool, lane: usize, left_edge: f32) -> Vec<Pos2> {
+    let start = from.center_bottom();
+    let end = to.center_top();
+    if direct {
+        return vec![start, end];
+    }
+    let x = (from.left().min(to.left()) - 12.0 - (lane % 12) as f32 * 8.0).max(left_edge + 4.0);
+    let y_offset = 9.0 + (lane % 5) as f32 * 7.0;
+    vec![
+        start,
+        Pos2::new(start.x, start.y + y_offset),
+        Pos2::new(x, start.y + y_offset),
+        Pos2::new(x, end.y - y_offset),
+        Pos2::new(end.x, end.y - y_offset),
+        end,
+    ]
+}
+
 /// Adjacent cards connect through the gap. Long edges use lanes in the left
 /// gutter, keeping lines and labels clear of intervening cards.
 fn draw_connections(
@@ -176,23 +217,7 @@ fn draw_connections(
             continue;
         };
         let direct = *to_index == *from_index + 1;
-        let start = Pos2::new(from.center().x, from.bottom());
-        let end = Pos2::new(to.center().x, to.top());
-        let points = if direct {
-            vec![start, end]
-        } else {
-            let lane = (index % 12) as f32;
-            let x = from.left().min(to.left()) - 12.0 - lane * 8.0;
-            let y_offset = 9.0 + (index % 5) as f32 * 7.0;
-            vec![
-                start,
-                Pos2::new(start.x, start.y + y_offset),
-                Pos2::new(x, start.y + y_offset),
-                Pos2::new(x, end.y - y_offset),
-                Pos2::new(end.x, end.y - y_offset),
-                end,
-            ]
-        };
+        let points = route_between(*from, *to, direct, index, ui.clip_rect().left());
         routes.push((arrow, direct, points));
     }
     let hovered = ui
@@ -267,5 +292,126 @@ fn draw_connections(
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertical_connections_use_gaps_and_long_edges_use_the_gutter() {
+        let from = Rect::from_min_size(Pos2::new(120.0, 0.0), Vec2::new(300.0, 100.0));
+        let middle = from.translate(Vec2::new(0.0, 156.0));
+        let last = from.translate(Vec2::new(0.0, 312.0));
+        let adjacent = route_between(from, middle, true, 0, 0.0);
+        assert_eq!(adjacent, vec![from.center_bottom(), middle.center_top()]);
+        let long = route_between(from, last, false, 1, 0.0);
+        assert_eq!(long.first(), Some(&from.center_bottom()));
+        assert_eq!(long.last(), Some(&last.center_top()));
+        assert!(long[2].x < middle.left() && long[3].x < middle.left());
+        assert!(long[1].y > from.bottom() && long[1].y < middle.top());
+        assert!(long[4].y > middle.bottom() && long[4].y < last.top());
+    }
+
+    #[test]
+    fn flow_renders_connected_cards_at_narrow_and_wide_window_sizes() {
+        use crate::lua::Start;
+        use crate::test_support::TempWorkspace;
+        let folder = TempWorkspace::new();
+        let mut workspace = crate::workspace::Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[
+                Msg::AddBlock(BlockKind::Table),
+                Msg::AddBlock(BlockKind::Code),
+                Msg::ToggleInput {
+                    code_id: 2,
+                    table_id: 1,
+                },
+                Msg::SetFlowMode(true),
+            ])
+            .unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+        for width in [400.0, 1280.0] {
+            let ctx = egui::Context::default();
+            let mut messages = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 800.0))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render(
+                        ui,
+                        ui.available_rect_before_wrap(),
+                        &snapshot,
+                        &mut messages,
+                    );
+                });
+            });
+            assert!(!output.shapes.is_empty());
+            assert!(messages.is_empty());
+        }
+    }
+
+    #[test]
+    fn flow_edit_button_dispatches_an_edit_message() {
+        use crate::lua::Start;
+        use crate::test_support::TempWorkspace;
+        fn text_position(shape: &egui::Shape, text: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.job.text == text => {
+                    Some(shape.pos + shape.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().find_map(|shape| text_position(shape, text))
+                }
+                _ => None,
+            }
+        }
+        let folder = TempWorkspace::new();
+        let mut workspace = crate::workspace::Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[Msg::AddBlock(BlockKind::Text), Msg::SetFlowMode(true)])
+            .unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+        let ctx = egui::Context::default();
+        let mut messages = Vec::new();
+        let frame = |events: Vec<egui::Event>, time: f64, messages: &mut Vec<Msg>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render(ui, ui.available_rect_before_wrap(), &snapshot, messages);
+                });
+            })
+        };
+        let output = frame(vec![], 1.0, &mut messages);
+        let target = output
+            .shapes
+            .iter()
+            .find_map(|shape| text_position(&shape.shape, "Edit"))
+            .expect("Edit button");
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = frame(
+            vec![egui::Event::PointerMoved(target), pointer(true)],
+            1.1,
+            &mut messages,
+        );
+        let _ = frame(vec![pointer(false)], 1.2, &mut messages);
+        assert!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Msg::BeginEdit(1)))
+        );
     }
 }

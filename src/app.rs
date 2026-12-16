@@ -175,6 +175,7 @@ pub struct RenderSnapshot {
     pub ui_scale_label: String,
     pub flow_mode: bool,
     pub flow_order: Vec<u64>,
+    pub can_undo_delete: bool,
 }
 
 /// Serde-safe document state owned by Lua. Screen geometry stays in Rust;
@@ -197,6 +198,8 @@ pub(crate) struct LuaDocument {
     pub flow_mode: bool,
     #[serde(default)]
     pub flow_order: Vec<u64>,
+    #[serde(default)]
+    pub can_undo_delete: bool,
 }
 
 fn default_ui_scale() -> f32 {
@@ -258,7 +261,13 @@ pub enum Msg {
         width: f32,
         height: f32,
     },
+    FocusBlock {
+        id: u64,
+        width: f32,
+        height: f32,
+    },
     RequestDelete(u64),
+    UndoDelete,
     RequestNewCanvas,
     RequestExample,
     NewCanvas,
@@ -314,7 +323,9 @@ impl Msg {
             Self::SetFlowMode(_) => "set_flow_mode",
             Self::FitAll { .. } => "fit_all",
             Self::ActualSize { .. } => "actual_size",
+            Self::FocusBlock { .. } => "focus_block",
             Self::RequestDelete(_) => "request_delete",
+            Self::UndoDelete => "undo_delete",
             Self::RequestNewCanvas => "request_new_canvas",
             Self::RequestExample => "request_example",
             Self::NewCanvas => "new_canvas",
@@ -396,6 +407,7 @@ impl RenderSnapshot {
             ui_scale_label: document.ui_scale_label,
             flow_mode: document.flow_mode,
             flow_order: document.flow_order,
+            can_undo_delete: document.can_undo_delete,
         }
     }
 }

@@ -162,8 +162,10 @@ impl Workspace {
                     | Msg::Zoom { .. }
                     | Msg::FitAll { .. }
                     | Msg::ActualSize { .. }
+                    | Msg::FocusBlock { .. }
                     | Msg::NewCanvas
                     | Msg::LoadExample
+                    | Msg::UndoDelete
             )
         }) {
             self.save_manifest()?;
@@ -450,6 +452,54 @@ mod tests {
         }
         let workspace = Workspace::open(folder.path(), Start::Example).unwrap();
         assert!(workspace.snapshot().unwrap().blocks.is_empty());
+    }
+
+    #[test]
+    fn resetting_canvas_ignores_results_from_the_previous_document() {
+        let folder = TempWorkspace::new();
+        let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[Msg::AddBlock(BlockKind::Code), Msg::RunCode(1)])
+            .unwrap();
+        assert!(workspace.is_running());
+        workspace.apply(&[Msg::NewCanvas]).unwrap();
+        assert!(!workspace.is_running());
+        let old_result = workspace.worker.recv_timeout(WAIT).unwrap();
+        assert!(workspace.finish(old_result).is_none());
+        assert!(workspace.snapshot().unwrap().blocks.is_empty());
+        workspace.apply(&[Msg::LoadExample]).unwrap();
+        assert!(!workspace.snapshot().unwrap().blocks.is_empty());
+    }
+
+    #[test]
+    fn flow_runs_code_and_keeps_original_canvas_positions() {
+        let folder = TempWorkspace::new();
+        let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[Msg::AddBlock(BlockKind::Code), Msg::SetFlowMode(true)])
+            .unwrap();
+        let before = workspace.snapshot().unwrap();
+        let pos = before.blocks[0].pos;
+        workspace.apply(&[Msg::RunCode(1)]).unwrap();
+        workspace.wait_for_runs(WAIT).unwrap();
+        let flow = workspace.snapshot().unwrap();
+        assert!(flow.flow_mode);
+        assert_eq!(
+            flow.blocks
+                .iter()
+                .find(|b| b.id == 1)
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap()
+                .status,
+            RunStatus::Ok
+        );
+        assert_eq!(flow.arrows.len(), 1);
+        workspace.apply(&[Msg::SetFlowMode(false)]).unwrap();
+        let canvas = workspace.snapshot().unwrap();
+        assert!(!canvas.flow_mode);
+        assert_eq!(canvas.blocks.iter().find(|b| b.id == 1).unwrap().pos, pos);
     }
 
     /// Line totals for the table made by `Harness::orders`.

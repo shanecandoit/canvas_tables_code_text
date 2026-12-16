@@ -67,6 +67,7 @@ mod tests {
         let sources = [
             include_str!("canvas.rs"),
             include_str!("view.rs"),
+            include_str!("flow.rs"),
             include_str!("../lua/app.lua"),
             include_str!("../lua/example.lua"),
             include_str!("../lua/snippets.lua"),

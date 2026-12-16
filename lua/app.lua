@@ -40,7 +40,7 @@ local RUN_STATES = {
 local make_blocks = require("blocks")
 local make_dataflow = require("dataflow")
 local find_block, commit_content, new_block, add_block, align_blocks, begin_edit
-local reaches, connect_input, mark_downstream_stale, toggle_input, run_code, run_finished, delete_block, take_runs
+local reaches, connect_input, mark_downstream_stale, toggle_input, run_code, run_finished, delete_block, undo_delete, take_runs
 
 local function plural(count, word)
     if count == 1 then
@@ -252,6 +252,7 @@ local function refresh_view()
         end
     end
     document.ui_scale_label = string.format("%d%%", math.floor(document.ui_scale * 100 + 0.5))
+    document.can_undo_delete = #document.deleted_history > 0
     -- Longest dependency path gives inputs, transforms and outputs a stable
     -- reading order. The projection never changes saved spatial positions.
     local by_id, incoming, ranks, visible = {}, {}, {}, {}
@@ -282,8 +283,29 @@ local function refresh_view()
             end
         end
     end
+    local max_rank = 0
+    for _, block in ipairs(visible) do
+        if block.role ~= "want" and block.role ~= "derived" then
+            max_rank = math.max(max_rank, ranks[block.id])
+        end
+    end
+    for _, block in ipairs(visible) do
+        if block.role == "want" or block.role == "derived" then
+            local has_output = false
+            for _, arrow in ipairs(document.arrows) do
+                if arrow.from == block.id and by_id[arrow.to] then has_output = true; break end
+            end
+            if not has_output then ranks[block.id] = math.max(ranks[block.id], max_rank + 1) end
+        end
+    end
     table.sort(visible, function(a, b)
         if ranks[a.id] ~= ranks[b.id] then return ranks[a.id] < ranks[b.id] end
+        local function priority(block)
+            if block.kind == "table" and (block.role == "input" or block.role == "have") then return 0 end
+            if block.kind == "text" then return 1 end
+            return 2
+        end
+        if priority(a) ~= priority(b) then return priority(a) < priority(b) end
         return a.id < b.id
     end)
     document.flow_order = {}
@@ -334,6 +356,7 @@ function initialize(options)
         snippets = snippets.menu(),
         ui_scale = 1.0,
         flow_mode = false,
+        deleted_history = {},
     }
     local blocks = make_blocks(document, set_run)
     find_block, commit_content, new_block = blocks.find_block, blocks.commit_content, blocks.new_block
@@ -341,7 +364,7 @@ function initialize(options)
     local flow = make_dataflow(document, blocks, set_run, plural)
     reaches, connect_input, mark_downstream_stale = flow.reaches, flow.connect_input, flow.mark_downstream_stale
     toggle_input, run_code, run_finished = flow.toggle_input, flow.run_code, flow.run_finished
-    delete_block, take_runs = flow.delete_block, flow.take_run_requests
+    delete_block, undo_delete, take_runs = flow.delete_block, flow.undo_delete, flow.take_run_requests
     if options.example then
         build_example()
     end
@@ -373,7 +396,7 @@ local function update_one(message)
         end
         if min_x then
             local width, height = math.max(1, message.width), math.max(1, message.height)
-            local zoom = math.max(0.05, math.min(1, (width - 48) / math.max(1, max_x - min_x),
+            local zoom = math.max(0.000001, math.min(1, (width - 48) / math.max(1, max_x - min_x),
                 (height - 48) / math.max(1, max_y - min_y)))
             document.camera.zoom = zoom
             document.camera.offset_x = (width - (max_x - min_x) * zoom) / 2 - min_x * zoom
@@ -385,10 +408,19 @@ local function update_one(message)
         camera.offset_x = center_x - (center_x - camera.offset_x) / camera.zoom
         camera.offset_y = center_y - (center_y - camera.offset_y) / camera.zoom
         document.camera.zoom = 1
+    elseif kind == "focus_block" then
+        local block = find_block(message.id)
+        if block then
+            document.camera.zoom = 1
+            document.camera.offset_x = message.width / 2 - block.x - block.width / 2
+            document.camera.offset_y = message.height / 2 - block.y - block.height / 2
+        end
     elseif kind == "new_canvas" or kind == "load_example" then
         initialize({ example = kind == "load_example" })
     elseif kind == "delete_block" then
         delete_block(message.id)
+    elseif kind == "undo_delete" then
+        undo_delete()
     elseif kind == "set_draft" then
         local block = find_block(message.id)
         if block and block.edit_mode then

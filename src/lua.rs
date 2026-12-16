@@ -204,8 +204,15 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("width", *width)?;
             table.set("height", *height)?;
         }
+        Msg::FocusBlock { id, width, height } => {
+            table.set("type", "focus_block")?;
+            table.set("id", *id)?;
+            table.set("width", *width)?;
+            table.set("height", *height)?;
+        }
         Msg::NewCanvas => table.set("type", "new_canvas")?,
         Msg::LoadExample => table.set("type", "load_example")?,
+        Msg::UndoDelete => table.set("type", "undo_delete")?,
         Msg::RequestDelete(_) | Msg::RequestNewCanvas | Msg::RequestExample => {
             table.set("type", "noop")?
         }
@@ -575,6 +582,188 @@ mod tests {
         assert_eq!(engine.block(1).pos, egui::pos2(24.0, 24.0));
         assert_eq!(engine.block(2).pos, egui::pos2(24.0, 268.0));
         assert_eq!(engine.block(3).pos, egui::pos2(24.0, 512.0));
+    }
+
+    #[test]
+    fn flow_orders_dependencies_without_changing_canvas_positions_or_editing() {
+        use crate::app::{RunOutput, RunResult};
+        let engine = test_engine();
+        engine
+            .apply_messages(&[
+                Msg::AddBlock(BlockKind::Table),
+                Msg::AddBlock(BlockKind::Code),
+                Msg::AddBlock(BlockKind::Code),
+                Msg::ToggleInput {
+                    code_id: 2,
+                    table_id: 1,
+                },
+                Msg::RunFinished(RunResult {
+                    code_id: 2,
+                    error: None,
+                    cache_hit: false,
+                    elapsed_ms: 1.0,
+                    outputs: vec![RunOutput {
+                        binding: "result".into(),
+                        uuid: Uuid::now_v7().to_string(),
+                        sha256: "a".repeat(64),
+                        content: BlockContent::Table(TableData {
+                            columns: vec!["value".into()],
+                            rows: vec![vec!["1".into()]],
+                        }),
+                    }],
+                }),
+                Msg::ToggleInput {
+                    code_id: 3,
+                    table_id: 4,
+                },
+            ])
+            .unwrap();
+        let before = engine.snapshot().unwrap();
+        let positions: Vec<_> = before.blocks.iter().map(|b| (b.id, b.pos)).collect();
+        engine
+            .apply_messages(&[
+                Msg::SetFlowMode(true),
+                Msg::BeginEdit(3),
+                Msg::SetDraft {
+                    id: 3,
+                    content: BlockContent::Code("edited in flow".into()),
+                },
+                Msg::CommitEdit(3),
+            ])
+            .unwrap();
+        let flow = engine.snapshot().unwrap();
+        assert!(flow.flow_mode);
+        assert_eq!(flow.flow_order, vec![1, 2, 4, 3]);
+        assert_eq!(
+            flow.blocks
+                .iter()
+                .map(|b| (b.id, b.pos))
+                .collect::<Vec<_>>(),
+            positions
+        );
+        assert_eq!(
+            engine.block(3).content,
+            BlockContent::Code("edited in flow".into())
+        );
+        engine.apply_messages(&[Msg::SetFlowMode(false)]).unwrap();
+        assert!(!engine.snapshot().unwrap().flow_mode);
+    }
+
+    #[test]
+    fn fit_all_keeps_visible_blocks_inside_the_viewport() {
+        let engine = test_engine();
+        engine
+            .apply_messages(&[
+                Msg::AddBlock(BlockKind::Text),
+                Msg::AddBlock(BlockKind::Text),
+                Msg::DragBlock {
+                    id: 2,
+                    delta: Vec2::new(1400.0, 900.0),
+                },
+                Msg::FitAll {
+                    width: 800.0,
+                    height: 600.0,
+                },
+            ])
+            .unwrap();
+        let snapshot = engine.snapshot().unwrap();
+        assert!(snapshot.camera.zoom < 1.0);
+        for block in &snapshot.blocks {
+            let top_left = snapshot.camera.world_to_screen(egui::Pos2::ZERO, block.pos);
+            let bottom_right = top_left + block.size * snapshot.camera.zoom;
+            assert!(top_left.x >= 0.0 && top_left.y >= 0.0);
+            assert!(bottom_right.x <= 800.0 && bottom_right.y <= 600.0);
+        }
+        engine
+            .apply_messages(&[Msg::FocusBlock {
+                id: 2,
+                width: 800.0,
+                height: 600.0,
+            }])
+            .unwrap();
+        let focused = engine.snapshot().unwrap();
+        let block = focused.blocks.iter().find(|b| b.id == 2).unwrap();
+        assert_eq!(focused.camera.zoom, 1.0);
+        let center = focused
+            .camera
+            .world_to_screen(egui::Pos2::ZERO, block.pos + block.size * 0.5);
+        assert_eq!(center, egui::pos2(400.0, 300.0));
+    }
+
+    #[test]
+    fn undo_delete_restores_block_content_and_wiring() {
+        let engine = test_engine();
+        engine
+            .apply_messages(&[
+                Msg::AddBlock(BlockKind::Table),
+                Msg::AddBlock(BlockKind::Code),
+                Msg::ToggleInput {
+                    code_id: 2,
+                    table_id: 1,
+                },
+            ])
+            .unwrap();
+        let before = engine.snapshot().unwrap();
+        let hash = engine.block(1).head_sha256;
+        engine.apply_messages(&[Msg::DeleteBlock(1)]).unwrap();
+        let deleted = engine.snapshot().unwrap();
+        assert!(deleted.can_undo_delete);
+        assert!(deleted.arrows.is_empty());
+        engine.apply_messages(&[Msg::UndoDelete]).unwrap();
+        let restored = engine.snapshot().unwrap();
+        assert!(!restored.can_undo_delete);
+        assert_eq!(restored.arrows, before.arrows);
+        assert_eq!(engine.block(1).head_sha256, hash);
+        assert_eq!(
+            restored.blocks.iter().map(|b| b.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn undo_delete_refuses_to_restore_a_cycle() {
+        use crate::app::{RunOutput, RunResult};
+        let engine = test_engine();
+        let result = |code_id| {
+            Msg::RunFinished(RunResult {
+                code_id,
+                error: None,
+                cache_hit: false,
+                elapsed_ms: 0.0,
+                outputs: vec![RunOutput {
+                    binding: "result".into(),
+                    uuid: Uuid::now_v7().to_string(),
+                    sha256: "a".repeat(64),
+                    content: BlockContent::Table(TableData {
+                        columns: vec![],
+                        rows: vec![],
+                    }),
+                }],
+            })
+        };
+        engine
+            .apply_messages(&[
+                Msg::AddBlock(BlockKind::Code),
+                Msg::AddBlock(BlockKind::Code),
+                result(1),
+                Msg::ToggleInput {
+                    code_id: 2,
+                    table_id: 3,
+                },
+                Msg::DeleteBlock(3),
+                result(2),
+                Msg::ToggleInput {
+                    code_id: 1,
+                    table_id: 4,
+                },
+                Msg::UndoDelete,
+            ])
+            .unwrap();
+        let snapshot = engine.snapshot().unwrap();
+        assert!(snapshot.can_undo_delete);
+        assert!(!snapshot.blocks.iter().any(|block| block.id == 3));
+        assert!(snapshot.notice.unwrap().contains("connections"));
+        assert_eq!(snapshot.arrows.len(), 2);
     }
 
     #[test]
