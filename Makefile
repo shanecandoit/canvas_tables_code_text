@@ -7,7 +7,7 @@ all: fmt test clippy check build
 
 ## Build the app (debug binary in target/debug/)
 build:
-	cargo build
+	cargo build && cargo build --release & 2>&1 >/dev/null
 
 ## Build and launch the app window
 run:
