@@ -20,7 +20,7 @@ pub fn render(
     msgs: &mut Vec<Msg>,
 ) -> egui::Rect {
     read_scale_shortcuts(ctx, msgs);
-    let toolbar_bottom = render_toolbar(ctx, model, status_message, msgs);
+    let toolbar_bottom = render_toolbar(ctx, model, msgs);
 
     let mut canvas_rect = egui::Rect::NOTHING;
     egui::CentralPanel::default()
@@ -29,8 +29,25 @@ pub fn render(
             let mut rect = ui.available_rect_before_wrap();
             rect.min.y = rect.min.y.max(toolbar_bottom);
             canvas_rect = rect;
-            canvas::render(ui, rect, model, msgs);
+            if model.flow_mode {
+                crate::flow::render(ui, rect, model, msgs);
+            } else {
+                canvas::render(ui, rect, model, msgs);
+            }
+            if model.blocks.is_empty() {
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER,
+                    "Empty canvas — use + Text, + Code, + Table, or File → Load example",
+                    egui::FontId::proportional(15.0), egui::Color32::GRAY);
+            }
         });
+
+    for msg in msgs.iter_mut() {
+        if let Msg::FitAll { width, height } | Msg::ActualSize { width, height } = msg {
+            *width = canvas_rect.width();
+            *height = canvas_rect.height();
+        }
+    }
+    render_status(ctx, model, status_message);
 
     render_scale_controls(ctx, model, msgs);
     canvas_rect
@@ -41,7 +58,6 @@ pub fn render(
 fn render_toolbar(
     ctx: &egui::Context,
     model: &RenderSnapshot,
-    status_message: &str,
     msgs: &mut Vec<Msg>,
 ) -> f32 {
     let screen = ctx.screen_rect();
@@ -52,7 +68,7 @@ fn render_toolbar(
         .show(ctx, |ui| {
             let frame = egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
                 ui.set_width(screen.width() - 16.0);
-                ui.horizontal(|ui| toolbar_contents(ui, model, status_message, msgs));
+                ui.horizontal(|ui| toolbar_contents(ui, model, msgs));
             });
             // The line a top panel draws along its bottom edge.
             let rect = frame.response.rect;
@@ -68,9 +84,12 @@ fn render_toolbar(
 fn toolbar_contents(
     ui: &mut egui::Ui,
     model: &RenderSnapshot,
-    status_message: &str,
     msgs: &mut Vec<Msg>,
 ) {
+    ui.menu_button("File", |ui| {
+        if ui.button("New canvas…").clicked() { msgs.push(Msg::RequestNewCanvas); ui.close_menu(); }
+        if ui.button("Load example…").clicked() { msgs.push(Msg::RequestExample); ui.close_menu(); }
+    });
     if ui.button("+ Text").clicked() {
         msgs.push(Msg::AddBlock(BlockKind::Text));
     }
@@ -88,19 +107,40 @@ fn toolbar_contents(
         msgs.push(Msg::AlignBlocks);
     }
     ui.separator();
-    ui.label("Drag blocks or origin · Pan: middle/Space drag or scroll");
+    if ui.selectable_label(!model.flow_mode, "Canvas").on_hover_text("Freeform canvas").clicked() {
+        msgs.push(Msg::SetFlowMode(false));
+    }
+    if ui.selectable_label(model.flow_mode, "Flow").on_hover_text("Read blocks in dependency order").clicked() {
+        msgs.push(Msg::SetFlowMode(true));
+    }
+    if ui.add_enabled(!model.flow_mode, egui::Button::new("Fit all"))
+        .on_hover_text("Fit every visible block on the canvas").clicked() {
+        msgs.push(Msg::FitAll { width: 0.0, height: 0.0 });
+    }
+    if !model.flow_mode && (model.camera.zoom - 1.0).abs() > 0.001
+        && ui.button("Actual size").on_hover_text("Return canvas blocks to full size").clicked() {
+        msgs.push(Msg::ActualSize { width: 0.0, height: 0.0 });
+    }
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.label(format!("{} blocks", model.blocks.len()));
         if ui.button("Screenshot").clicked() {
             msgs.push(Msg::TakeScreenshot);
         }
-        if !status_message.is_empty() {
-            ui.label(status_message);
-        }
-        if let Some(notice) = &model.notice {
-            ui.label(egui::RichText::new(notice).color(egui::Color32::from_rgb(230, 180, 80)));
-        }
     });
+}
+
+fn render_status(ctx: &egui::Context, model: &RenderSnapshot, status_message: &str) {
+    let message = if !status_message.is_empty() { Some(status_message) } else { model.notice.as_deref() };
+    if let Some(message) = message {
+        egui::Area::new(egui::Id::new("status"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::LEFT_BOTTOM, Vec2::new(12.0, -12.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(egui::RichText::new(message).color(egui::Color32::from_rgb(230, 180, 80)));
+                });
+            });
+    }
 }
 
 /// `−  100%  +` in the bottom-right corner. Lua owns the scale and its

@@ -136,6 +136,10 @@ impl Workspace {
 
     /// Apply UI messages, then queue any runs they requested.
     pub fn apply(&mut self, messages: &[Msg]) -> Result<(), String> {
+        if messages.iter().any(|message| matches!(message, Msg::NewCanvas | Msg::LoadExample)) {
+            // Results from the old document must not update newly reused IDs.
+            self.running.clear();
+        }
         self.lua
             .apply_messages(messages)
             .map_err(|error| error.to_string())?;
@@ -153,6 +157,10 @@ impl Workspace {
                     | Msg::BringToFront(_)
                     | Msg::PanBy(_)
                     | Msg::Zoom { .. }
+                    | Msg::FitAll { .. }
+                    | Msg::ActualSize { .. }
+                    | Msg::NewCanvas
+                    | Msg::LoadExample
             )
         }) {
             self.save_manifest()?;

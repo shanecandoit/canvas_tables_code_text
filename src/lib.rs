@@ -6,6 +6,7 @@ pub mod canvas;
 pub mod cas;
 pub mod content;
 pub mod fonts;
+pub mod flow;
 pub mod graph;
 pub mod import;
 pub mod lua;

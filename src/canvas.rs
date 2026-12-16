@@ -150,6 +150,22 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
         let screen_pos = camera.world_to_screen(rect.min, b.pos);
         let screen_size = Vec2::new(b.size.x * camera.zoom, b.size.y * camera.zoom);
 
+        if camera.zoom < 0.65 && !b.edit_mode {
+            egui::Area::new(egui::Id::new(("compact-block", b.id)))
+                .fixed_pos(screen_pos).constrain(false).order(egui::Order::Middle)
+                .show(ui.ctx(), |ui| {
+                    let (card, response) = ui.allocate_exact_size(screen_size, Sense::click());
+                    ui.painter().rect_filled(card, 3.0, Color32::from_gray(42));
+                    ui.painter().rect_stroke(card, 3.0, Stroke::new(1.0_f32, Color32::from_gray(110)));
+                    ui.painter().with_clip_rect(card).text(card.min + Vec2::splat(4.0), Align2::LEFT_TOP,
+                        &b.label, FontId::proportional(10.0), Color32::from_gray(220));
+                    if response.on_hover_text("Click to return to full size").clicked() {
+                        msgs.push(Msg::ActualSize { width: rect.width(), height: rect.height() });
+                    }
+                });
+            continue;
+        }
+
         egui::Area::new(egui::Id::new(format!("block-{}", b.id)))
             .fixed_pos(screen_pos)
             .constrain(false)
@@ -241,11 +257,12 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                     });
                                 }
                             }
-                            if ui.small_button("×").clicked() {
-                                msgs.push(Msg::DeleteBlock(b.id));
+                            if ui.small_button("×").on_hover_text("Delete block…").clicked() {
+                                msgs.push(Msg::RequestDelete(b.id));
                             }
                             if ui
                                 .small_button(if b.edit_mode { "✓" } else { "✏" })
+                                .on_hover_text(if b.edit_mode { "Commit changes (Ctrl+Enter)" } else { "Edit block" })
                                 .clicked()
                             {
                                 if b.edit_mode {
@@ -359,7 +376,7 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
     draw_offscreen_indicators(&painter, rect, &camera, &model.blocks);
 }
 
-fn code_footer_height(block: &CanvasBlock) -> f32 {
+pub(crate) fn code_footer_height(block: &CanvasBlock) -> f32 {
     let has_error = block.run.as_ref().is_some_and(|run| run.message.is_some());
     if has_error {
         CODE_FOOTER_HEIGHT + ERROR_PANEL_HEIGHT
@@ -370,7 +387,7 @@ fn code_footer_height(block: &CanvasBlock) -> f32 {
 
 /// Run button, Inputs and Snippets menus and the run status under a Code
 /// block, then the error panel when the last run failed.
-fn render_code_footer(
+pub(crate) fn render_code_footer(
     ui: &mut egui::Ui,
     model: &RenderSnapshot,
     block: &CanvasBlock,
@@ -486,7 +503,7 @@ fn render_snippets_menu(
     }
 }
 
-fn render_block_content(
+pub(crate) fn render_block_content(
     ui: &mut egui::Ui,
     block: &CanvasBlock,
     content: &BlockContent,

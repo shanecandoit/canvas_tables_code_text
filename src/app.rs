@@ -173,6 +173,8 @@ pub struct RenderSnapshot {
     pub ui_scale: f32,
     /// The scale control's text, such as `110%`.
     pub ui_scale_label: String,
+    pub flow_mode: bool,
+    pub flow_order: Vec<u64>,
 }
 
 /// Serde-safe document state owned by Lua. Screen geometry stays in Rust;
@@ -191,6 +193,10 @@ pub(crate) struct LuaDocument {
     pub ui_scale: f32,
     #[serde(default)]
     pub ui_scale_label: String,
+    #[serde(default)]
+    pub flow_mode: bool,
+    #[serde(default)]
+    pub flow_order: Vec<u64>,
 }
 
 fn default_ui_scale() -> f32 {
@@ -243,6 +249,14 @@ pub enum Msg {
         pos: Pos2,
     },
     AlignBlocks,
+    SetFlowMode(bool),
+    FitAll { width: f32, height: f32 },
+    ActualSize { width: f32, height: f32 },
+    RequestDelete(u64),
+    RequestNewCanvas,
+    RequestExample,
+    NewCanvas,
+    LoadExample,
     DeleteBlock(u64),
     SetDraft {
         id: u64,
@@ -291,6 +305,14 @@ impl Msg {
             Self::AddBlock(_) => "add_block",
             Self::ImportTable { .. } => "import_table",
             Self::AlignBlocks => "align_blocks",
+            Self::SetFlowMode(_) => "set_flow_mode",
+            Self::FitAll { .. } => "fit_all",
+            Self::ActualSize { .. } => "actual_size",
+            Self::RequestDelete(_) => "request_delete",
+            Self::RequestNewCanvas => "request_new_canvas",
+            Self::RequestExample => "request_example",
+            Self::NewCanvas => "new_canvas",
+            Self::LoadExample => "load_example",
             Self::DeleteBlock(_) => "delete_block",
             Self::SetDraft { .. } => "set_draft",
             Self::DragBlock { .. } => "move_block",
@@ -366,6 +388,8 @@ impl RenderSnapshot {
             snippets: document.snippets,
             ui_scale: document.ui_scale,
             ui_scale_label: document.ui_scale_label,
+            flow_mode: document.flow_mode,
+            flow_order: document.flow_order,
         }
     }
 }
@@ -379,9 +403,14 @@ pub struct App {
     imports_pending: usize,
     watchdog: crate::watchdog::Watchdog,
     last_messages: Vec<&'static str>,
+    confirmation: Option<Confirmation>,
+    document_generation: u64,
 }
 
-type ImportResult = (String, Pos2, Result<TableData, String>);
+#[derive(Clone, Copy)]
+enum Confirmation { Delete(u64), NewCanvas, LoadExample }
+
+type ImportResult = (u64, String, Pos2, Result<TableData, String>);
 
 impl App {
     /// Open the workspace in the current folder (`.objects/` lives there),
@@ -399,6 +428,8 @@ impl App {
             imports_pending: 0,
             watchdog: crate::watchdog::Watchdog::new(),
             last_messages: Vec::new(),
+            confirmation: None,
+            document_generation: 0,
         })
     }
 }
@@ -437,16 +468,18 @@ impl eframe::App for App {
                         .unwrap_or("Imported table")
                         .to_owned();
                     let sender = self.imports_tx.clone();
+                    let generation = self.document_generation;
                     self.imports_pending += 1;
                     std::thread::spawn(move || {
                         let result = crate::import::read_table(&path);
-                        let _ = sender.send((title, pos, result));
+                        let _ = sender.send((generation, title, pos, result));
                     });
                 }
             }
         }
-        while let Ok((title, pos, result)) = self.imports_rx.try_recv() {
+        while let Ok((generation, title, pos, result)) = self.imports_rx.try_recv() {
             self.imports_pending -= 1;
+            if generation != self.document_generation { continue; }
             match result {
                 Ok(data) => msgs.push(Msg::ImportTable { title, data, pos }),
                 Err(error) => self.status_message = format!("Import failed: {error}"),
@@ -457,11 +490,40 @@ impl eframe::App for App {
         }
         let mut state_msgs = Vec::new();
         for msg in msgs {
-            if matches!(msg, Msg::TakeScreenshot) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
-            } else {
-                state_msgs.push(msg);
+            match msg {
+                Msg::TakeScreenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot),
+                Msg::RequestDelete(id) => self.confirmation = Some(Confirmation::Delete(id)),
+                Msg::RequestNewCanvas => self.confirmation = Some(Confirmation::NewCanvas),
+                Msg::RequestExample => self.confirmation = Some(Confirmation::LoadExample),
+                _ => state_msgs.push(msg),
             }
+        }
+        if let Some(confirmation) = self.confirmation {
+            let mut close = false;
+            egui::Window::new("Confirm change")
+                .collapsible(false).resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    let text = match confirmation {
+                        Confirmation::Delete(_) => "Delete this block and its connections?",
+                        Confirmation::NewCanvas => "Replace this canvas with a new empty canvas?",
+                        Confirmation::LoadExample => "Replace this canvas with the example?",
+                    };
+                    ui.label(text);
+                    ui.label("Uncommitted edits will be lost.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() { close = true; }
+                        if ui.button("Confirm").clicked() {
+                            match confirmation {
+                                Confirmation::Delete(id) => state_msgs.push(Msg::DeleteBlock(id)),
+                                Confirmation::NewCanvas => { self.document_generation += 1; state_msgs.push(Msg::NewCanvas); },
+                                Confirmation::LoadExample => { self.document_generation += 1; state_msgs.push(Msg::LoadExample); },
+                            }
+                            close = true;
+                        }
+                    });
+                });
+            if close { self.confirmation = None; }
         }
         frame_info.view_ms = phase_start.elapsed().as_secs_f64() * 1000.0;
         if !state_msgs.is_empty() {

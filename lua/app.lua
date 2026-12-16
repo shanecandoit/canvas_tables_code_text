@@ -252,6 +252,42 @@ local function refresh_view()
         end
     end
     document.ui_scale_label = string.format("%d%%", math.floor(document.ui_scale * 100 + 0.5))
+    -- Longest dependency path gives inputs, transforms and outputs a stable
+    -- reading order. The projection never changes saved spatial positions.
+    local by_id, incoming, ranks, visible = {}, {}, {}, {}
+    for _, block in ipairs(document.blocks) do
+        if not block.hidden then
+            by_id[block.id], incoming[block.id], ranks[block.id] = block, 0, 0
+            table.insert(visible, block)
+        end
+    end
+    for _, arrow in ipairs(document.arrows) do
+        if by_id[arrow.from] and by_id[arrow.to] and by_id[arrow.from].kind ~= "text" then
+            incoming[arrow.to] = incoming[arrow.to] + 1
+        end
+    end
+    local queue = {}
+    for _, block in ipairs(visible) do
+        if incoming[block.id] == 0 then table.insert(queue, block.id) end
+    end
+    local index = 1
+    while index <= #queue do
+        local id = queue[index]
+        index = index + 1
+        for _, arrow in ipairs(document.arrows) do
+            if arrow.from == id and by_id[arrow.to] and by_id[id].kind ~= "text" then
+                ranks[arrow.to] = math.max(ranks[arrow.to], ranks[id] + 1)
+                incoming[arrow.to] = incoming[arrow.to] - 1
+                if incoming[arrow.to] == 0 then table.insert(queue, arrow.to) end
+            end
+        end
+    end
+    table.sort(visible, function(a, b)
+        if ranks[a.id] ~= ranks[b.id] then return ranks[a.id] < ranks[b.id] end
+        return a.id < b.id
+    end)
+    document.flow_order = {}
+    for _, block in ipairs(visible) do table.insert(document.flow_order, block.id) end
 end
 
 -- Example canvas -------------------------------------------------------
@@ -297,6 +333,7 @@ function initialize(options)
         notice = nil,
         snippets = snippets.menu(),
         ui_scale = 1.0,
+        flow_mode = false,
     }
     local blocks = make_blocks(document, set_run)
     find_block, commit_content, new_block = blocks.find_block, blocks.commit_content, blocks.new_block
@@ -322,6 +359,34 @@ local function update_one(message)
         new_block("table", "input", message.x, message.y, message.content, { title = message.title })
     elseif kind == "align_blocks" then
         align_blocks()
+    elseif kind == "set_flow_mode" then
+        document.flow_mode = message.enabled
+    elseif kind == "fit_all" then
+        local min_x, min_y, max_x, max_y
+        for _, block in ipairs(document.blocks) do
+            if not block.hidden then
+                min_x = math.min(min_x or block.x, block.x)
+                min_y = math.min(min_y or block.y, block.y)
+                max_x = math.max(max_x or (block.x + block.width), block.x + block.width)
+                max_y = math.max(max_y or (block.y + block.height), block.y + block.height)
+            end
+        end
+        if min_x then
+            local width, height = math.max(1, message.width), math.max(1, message.height)
+            local zoom = math.max(0.05, math.min(1, (width - 48) / math.max(1, max_x - min_x),
+                (height - 48) / math.max(1, max_y - min_y)))
+            document.camera.zoom = zoom
+            document.camera.offset_x = (width - (max_x - min_x) * zoom) / 2 - min_x * zoom
+            document.camera.offset_y = (height - (max_y - min_y) * zoom) / 2 - min_y * zoom
+        end
+    elseif kind == "actual_size" then
+        local camera = document.camera
+        local center_x, center_y = message.width / 2, message.height / 2
+        camera.offset_x = center_x - (center_x - camera.offset_x) / camera.zoom
+        camera.offset_y = center_y - (center_y - camera.offset_y) / camera.zoom
+        document.camera.zoom = 1
+    elseif kind == "new_canvas" or kind == "load_example" then
+        initialize({ example = kind == "load_example" })
     elseif kind == "delete_block" then
         delete_block(message.id)
     elseif kind == "set_draft" then

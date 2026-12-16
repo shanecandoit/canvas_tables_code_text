@@ -190,6 +190,23 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("y", pos.y)?;
         }
         Msg::AlignBlocks => table.set("type", "align_blocks")?,
+        Msg::SetFlowMode(enabled) => {
+            table.set("type", "set_flow_mode")?;
+            table.set("enabled", *enabled)?;
+        }
+        Msg::FitAll { width, height } => {
+            table.set("type", "fit_all")?;
+            table.set("width", *width)?;
+            table.set("height", *height)?;
+        }
+        Msg::ActualSize { width, height } => {
+            table.set("type", "actual_size")?;
+            table.set("width", *width)?;
+            table.set("height", *height)?;
+        }
+        Msg::NewCanvas => table.set("type", "new_canvas")?,
+        Msg::LoadExample => table.set("type", "load_example")?,
+        Msg::RequestDelete(_) | Msg::RequestNewCanvas | Msg::RequestExample => table.set("type", "noop")?,
         Msg::DeleteBlock(id) => {
             table.set("type", "delete_block")?;
             table.set("id", *id)?;

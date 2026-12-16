@@ -1,8 +1,8 @@
 version: 1
 title: Untitled
 viewport:
-  pan_x: 20.0
-  pan_y: 20.0
+  pan_x: 200.38023
+  pan_y: 119.06512
   zoom: 1.0
 blocks:
 - id: 1
@@ -22,8 +22,8 @@ blocks:
   role: note
   title: Starlark in a Code block
   head_sha256: 35fe4e66eac80e5f981ea17dc69101a2e2ca06db7bae809d604dd40648cfb7b9
-  x: 396.0
-  y: 24.0
+  x: 24.0
+  y: 432.0
   width: 420.0
   height: 384.0
   hidden: false
@@ -33,8 +33,8 @@ blocks:
   role: note
   title: Try it
   head_sha256: de81fb3cf1efa01ab70740d75f7d8532e43a5517eb40d2fe2679bd055967c204
-  x: 876.0
-  y: 24.0
+  x: 24.0
+  y: 840.0
   width: 372.0
   height: 384.0
   hidden: false
@@ -45,7 +45,7 @@ blocks:
   title: Orders
   head_sha256: 1ee45f1315711d6ed454cade6895a1b2c221342a3e1ae241f09adb4caf849c1b
   x: 24.0
-  y: 432.0
+  y: 1248.0
   width: 324.0
   height: 216.0
   hidden: false
@@ -55,8 +55,8 @@ blocks:
   role: transform
   title: Line totals
   head_sha256: bc3c874abcc12b43c7817110debc4a27d93da3c1f96b2c9ef2a90d6f218061d2
-  x: 396.0
-  y: 432.0
+  x: 24.0
+  y: 1488.0
   width: 420.0
   height: 264.0
   hidden: false
@@ -66,8 +66,8 @@ blocks:
   role: want
   title: Expected line totals
   head_sha256: 883c9130ab21a93604d9c551287ce74544f9802ce3974470a3571c7ea883e21e
-  x: 876.0
-  y: 676.0
+  x: 24.0
+  y: 1776.0
   width: 372.0
   height: 216.0
   hidden: false
@@ -78,7 +78,7 @@ blocks:
   title: Products
   head_sha256: 8c3d3f5bb22315fe27deca499e05559a1a38ad53010fd505556341348cb52e12
   x: 24.0
-  y: 916.0
+  y: 2016.0
   width: 324.0
   height: 168.0
   hidden: false
@@ -88,8 +88,8 @@ blocks:
   role: transform
   title: Revenue by category
   head_sha256: 501043a21f06df197f8034c941941c77ded218ee03bb504445522ca46a65da25
-  x: 396.0
-  y: 916.0
+  x: 24.0
+  y: 2208.0
   width: 420.0
   height: 432.0
   hidden: false
@@ -99,8 +99,8 @@ blocks:
   role: transform
   title: Split by order size
   head_sha256: 8ba4956e879e005735248aff17a1c69472f0b1a69ac80a6bb6469c6f4ad4c394
-  x: 396.0
-  y: 1372.0
+  x: 24.0
+  y: 2664.0
   width: 420.0
   height: 384.0
   hidden: false
@@ -110,21 +110,10 @@ blocks:
   role: transform
   title: 'Exercise: fix me'
   head_sha256: ca8e5b69a5ea60d7eb3275c90e4e033275fe500d340a5f6050d7d2e20098fc3f
-  x: 396.0
-  y: 1780.0
+  x: 24.0
+  y: 3072.0
   width: 420.0
   height: 360.0
-  hidden: false
-- id: 11
-  uuid: 01a27ca6-8974-7565-9490-1ad05252e517
-  kind: table
-  role: derived
-  title: Line totals
-  head_sha256: 883c9130ab21a93604d9c551287ce74544f9802ce3974470a3571c7ea883e21e
-  x: 876.0
-  y: 432.0
-  width: 372.0
-  height: 220.0
   hidden: false
 - id: 12
   uuid: 01a27ca6-8974-7565-9490-1ad17c41c28e
@@ -132,8 +121,8 @@ blocks:
   role: derived
   title: Revenue by category
   head_sha256: 1f35aedb213319a4c025f02ec6914f110eb381e755430eedefd9277dd02e26b5
-  x: 876.0
-  y: 916.0
+  x: 24.0
+  y: 3700.0
   width: 372.0
   height: 220.0
   hidden: false
@@ -143,8 +132,8 @@ blocks:
   role: derived
   title: large
   head_sha256: 3dab64459404315c4d3513ca4f894314b633cf7aeef56f925a897b51318169f8
-  x: 876.0
-  y: 1372.0
+  x: 24.0
+  y: 3944.0
   width: 372.0
   height: 220.0
   hidden: false
@@ -154,8 +143,19 @@ blocks:
   role: derived
   title: small
   head_sha256: a4a4a18c657b7658018d8e971715afa83f221b7caccc65bddb4b4ea805055730
-  x: 876.0
-  y: 1616.0
+  x: 24.0
+  y: 4188.0
+  width: 372.0
+  height: 220.0
+  hidden: false
+- id: 11
+  uuid: 01a27ca6-8974-7565-9490-1ad05252e517
+  kind: table
+  role: derived
+  title: Line totals
+  head_sha256: 883c9130ab21a93604d9c551287ce74544f9802ce3974470a3571c7ea883e21e
+  x: 24.0
+  y: 3456.0
   width: 372.0
   height: 220.0
   hidden: false
