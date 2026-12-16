@@ -263,6 +263,42 @@ Both views read the same Lua document. Switching never changes coordinates, hash
 * Centred, scrollable column of compact titled cards with status; connections in the gaps, longer ones routed through a side gutter; hover a connection to highlight its endpoints and binding.
 * Editing, commits and runs work in Flow.
 * Planned: notes placed next to the blocks they describe; an animated switch.
+* Known bug: card contents are squeezed to the right edge and egui reports widget ID clashes between cards (seen in the `--demo` Flow screenshot).
+
+### Flow as a notebook (planned)
+
+Flow should read like a simple Jupyter notebook that an analyst can use without being overwhelmed. Unlike Jupyter, there is no shared kernel: each cell reads only its explicit, committed inputs, so running cells out of order can never give a different answer.
+
+* **Cells, top to bottom:** notes, tables and Code blocks in dependency order. Each Code cell's outputs appear directly under it, as Jupyter shows output under a cell, with a bounded preview (about 10 rows), row and column counts, and **Show all**.
+* **One obvious action per cell:** **Run** (or the run status) is the only prominent control; snippets, delete and history live in a `⋯` menu.
+* **Inputs as chips, not lines:** "reads: Orders · Products" above the code, clickable to jump. Connection lines appear only on hover or focus.
+* **Calm layout:** a single column up to about 960 points wide, left-aligned titles, consistent spacing, collapsible code and outputs, errors expanded automatically.
+* **Keys like Jupyter:** `Shift+Enter` commits, runs and moves to the next cell; `Alt+Enter` also inserts a cell below; `↑`/`↓` move between cells when nothing is being edited.
+* **Simple mode:** hashes, block numbers and role words are hidden behind View → Show technical details; labels use plain words ("Step 2", "Starting data", "Expected result").
+
+```
++--------------------------------------------------+
+| STARTING DATA   Orders · 6 rows                  |   pinned Have
+|  order_id  customer  sku    qty  unit_price      |
++--------------------------------------------------+
+| STEP 1  Keep paid orders          ▶ Run  ✓ 4 ms  |
+|  reads: Orders                                   |
+|  [ keep rows where status = "paid" ]  Show code  |
+|  → Paid orders · 5 rows · 2 of 4 want columns    |
++--------------------------------------------------+
+| STEP 2  Add line_total            ▶ Run  ✓ 3 ms  |
+|  reads: Paid orders                              |
+|  [ line_total = qty * unit_price ]    Show code  |
+|  → Line totals · 5 rows · 4 of 4 want columns    |
++--------------------------------------------------+
+|                 + Add step                       |
++--------------------------------------------------+
+| EXPECTED RESULT  Expected totals · 5 rows        |   pinned Want
++--------------------------------------------------+
+| ✗ 4 of 4 columns · 4 of 5 rows · 95% of cells    |   goal bar
+|   Next: rows differ in line_total → Show diff    |
++--------------------------------------------------+
+```
 
 ---
 
@@ -306,6 +342,44 @@ examples:                           # planned
 5. **Fix and repeat** until every Example shows `✓`.
 6. **Keep it honest:** a pass becomes stale when a want, a have or the code changes; "Accept actual as want" commits a new want revision only after showing the diff and confirming; a headless `canvas verify <folder>` runs everything and exits non-zero on failure for CI.
 
+### Bridge: from Have to Want, one step at a time (planned)
+
+A **bridge** is the notebook form of the Have/Want loop for analysts: the starting data is pinned at the top, the expected result at the bottom, and the analyst fills in small steps between them until the bottom turns green. It is the same document as everywhere else, with no special block kinds.
+
+* **Model:** an Example (its have and want tables) plus an ordered list of steps, which are ordinary Code blocks connected in a chain by ordinary arrows. The last step's output is paired with the Want explicitly, and the pairing is updated, with a status line, when steps are added, removed or reordered.
+
+```yaml
+bridges:                            # planned
+- id: bridge-1
+  title: Order line totals
+  example: example-1                # have and want tables
+  steps: [019b…e910, 019b…a311]     # Code blocks, in order
+  auto_run: true
+```
+
+* **Adding a step** between A and B creates explicit arrows A → new → B. A step reads the previous result as a named input ("reads: Paid orders"), so nothing is implicit and the Canvas view shows the same chain.
+* **Seeing progress:** a goal bar under the Want summarizes the diff between the last output and the Want (columns, rows, % of cells) and opens the full diff. Each step's output shows how many want columns it already has with matching values, so the analyst sees which step helped.
+* **Suggested next step:** rules over the diff propose one-click steps in plain words: missing column → add column; extra rows → keep matching rows; fewer rows with totals → group and sum; extra columns → choose columns; same rows in another order → sort. Suggestions never insert anything without a click.
+* **Form steps:** common operations (filter, add column, choose and rename, group and sum, join, sort) are small forms that write plain Starlark from the snippet library. **Show code** reveals and edits it; a hand-edited step stays a code step. Analysts can finish without writing code; developers see exactly what runs.
+* **Automatic runs:** in a bridge, committing a step reruns the steps after it (cached, committed code only). A visible toggle turns this off.
+* **Several cases:** a case switcher runs the same steps against each Example of the bridge (`2 of 3 pass`).
+
+**What a PM would hold the line on:**
+
+* *User and job:* an analyst who knows what the result should look like but not how to code it. Job: "turn this export into that report, and know it is right".
+* *First slice:* New bridge, pinned Have/Want, + Add step with code steps, inline outputs, goal bar, explicit pairing. Then suggestions and form steps, which are what make it feel easy.
+* *Success measure:* someone who has never seen Starlark takes the example bridge from ✗ to ✓ in ten minutes; secondary, the share of bridges that reach ✓.
+* *Not now:* branching inside a bridge, charts, sharing and multiplayer, fuzzy or "close enough" matching beyond the declared comparison options.
+* *Risks:* exact matching frustrates people over float rounding and row order, so comparison options (below) should come early; form steps can grow without end, so keep six and route the rest to code.
+
+**What UX would insist on:**
+
+* Progressive disclosure: one primary action per step, technical details one hover away, errors expanded only when they happen.
+* The goal is always visible: the Want and the goal bar never scroll out of reach on a long page.
+* Plain words over jargon, and every red state offers a next action.
+* Nothing moves under the user: inserting or reordering steps animates, says what changed and can be undone.
+* Keyboard first, Jupyter muscle memory, and readable at 67% to 200% UI scale.
+
 ### Comparison options (planned)
 
 Exact match is the default. A want table may declare relaxations that are applied to both sides before hashing (ignore row order, ignore column order, round floats to N places); any relaxation is shown on the badge (`✓ VERIFIED · any row order`), so a pass never hides what it ignored.
@@ -320,7 +394,8 @@ Hidden examples a domain expert keeps back; notes pinned to cells; who changed a
 
 1. **Core shell and immutable storage.** Done: canonical JSON, CAS, manifest, Lua document, canvas, commit gate. Open: wheel zoom, resize handles, hiding.
 2. **Dataflow and Starlark.** Done: Inputs menu wiring, cycle checks, sandboxed workers, cache, multi-output, run status. Open: drag-to-connect ports, table helpers, cancel, draft preview.
-3. **Flow view and Have/Want.** Done: Flow view, roles, exact-hash `VERIFIED`, diff engine. Next: role picker, Example frames, per-Example runs, diff in the UI.
-4. **History and polish.** Done: file drop import, UI scale, example canvas. Open: history menu and branching, level-of-detail cards, shortcuts overlay and command palette, editor features (line numbers, highlighting, indentation keys).
+3. **Flow view and Have/Want.** Done: Flow view, roles, exact-hash `VERIFIED`, diff engine. Next: fix the Flow card layout, role picker, Example frames, per-Example runs, diff in the UI.
+4. **Analyst notebook.** Flow as a notebook (inline outputs, chips, simple mode, Jupyter keys), then bridges: pinned Have and Want, + Add step, goal bar, suggested next steps and form steps.
+5. **History and polish.** Done: file drop import, UI scale, example canvas. Open: history menu and branching, level-of-detail cards, shortcuts overlay and command palette, editor features (line numbers, highlighting, indentation keys).
 
 Immutable revisions in `[[ContentAddressedStorage]]` via `[[CanonicalJson]]`, layout and roles in a readable `[[YamlManifest]]`, deterministic `[[StarlarkRuntime]]` runs and a Lua-owned document behind a thin `[[RustLuaHost]]` give one workflow from "here is what I have and want" to code that is verified against it exactly.

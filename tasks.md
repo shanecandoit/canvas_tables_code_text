@@ -105,6 +105,7 @@ Done: longest-path rank solver in Lua; centered, scrollable Flow view with compa
 
 * [[FlowNotebook]] and Progressive Disclosure
 Make Flow feel like a notebook: read a short explanation, inspect inputs, run code, and see its results nearby. Keep Canvas and Flow as views of the same Lua-owned document; the dependency graph, committed revisions and explicit `inputs` remain authoritative. Display order must not introduce a shared mutable notebook kernel or silently change what code reads. Build the first four tasks as a usable slice before adding more controls.
+Build order for the analyst workflow: 15 (layout fix), 1–3, then the bridge slice 16–18 and 21, then 20 and 22 (the parts that make it feel easy), then the rest. Measure it by one question: can someone who has never seen Starlark take the example bridge from ✗ to ✓ in ten minutes?
 
 Core reading and running:
 1. [ ] Project the existing blocks into notebook sections in dependency order: input tables and notes, a Code cell, then its derived outputs. Keep independent branches recognizable. A shared input or output still has one underlying block; references elsewhere jump to it rather than creating another editable copy. Define a stable fallback for unconnected blocks.
@@ -124,14 +125,32 @@ Editing and safety:
 11. [ ] Make notebook actions keyboard- and screen-reader-accessible, with visible focus, meaningful cell names and status announcements. Reuse the shared keymap (UiFriendliness task 17); editing a text field must not trigger page-level shortcuts.
 12. [ ] Once Example frames exist (Have/Want tasks 1–6), group each case's have, want, actual and verification status in Flow using the stored membership and pairing. Surface mismatches and a path to the diff without inferring a pairing from layout or equal hashes.
 
+Have → Want bridge (the analyst workflow, see `spec.md` §7 "Bridge"):
+The goal: an analyst sees their starting data at the top and the result they expect at the bottom, and adds small steps in between until the bottom says ✓. Each step shows its result right under it, and the page always says how far the last result is from the Want and what to try next.
+15. [ ] Fix the Flow card layout first: in the `--demo` screenshot, card contents are squeezed into a narrow strip at the right edge, and egui reports "First use of ScrollArea ID" / "widget ID" clashes. Give every card's scroll areas and widgets IDs salted with the block ID, and lay content out at the card's full width.
+16. [ ] Add **New bridge** (File menu and empty-canvas hint): pick or drop a Have table and a Want table (or type them), and get a Flow page with the Have pinned at the top, the Want pinned at the bottom, and one empty step between them. Store it as an Example plus an ordered list of steps (`spec.md` §7).
+17. [ ] Pair the last step's output with the Want automatically and visibly ("Compared with: Expected totals"), and keep the pairing when steps are added, removed or reordered. Stored explicitly, never inferred from hashes.
+18. [ ] Add a goal bar pinned to the bottom of the page: `✗ 2 of 4 columns · 5 of 6 rows · 83% of cells match`, turning into `✓ Matches Expected totals`. Click it to open the diff (Have/Want tasks 7–9).
+19. [ ] Show per-step progress: a small chip on each step's output saying how many Want columns it already has with matching values (`2 of 4 want columns`), so the analyst can see which step moved them closer and which made things worse.
+20. [ ] Suggest the next step from the diff, in plain words with one click to insert it: a Want column is missing → "Add column `line_total`"; extra rows → "Keep only matching rows"; fewer rows and a column of totals → "Group and sum"; extra columns → "Choose columns"; same rows in another order → "Sort". Suggestions are hints; nothing is inserted without a click.
+21. [ ] Add **+ Add step** between steps and above the Want. Inserting between A and B creates explicit connections (A's output → new step → B), says so in the status line, and can be undone. The new step reads the previous result as a named input chip ("reads: Paid orders").
+22. [ ] Offer form steps for the common operations (keep rows where…, add column = expression, choose and rename columns, group and sum, join with another table, sort). Each form writes plain Starlark from `lua/snippets.lua`, and **Show code** reveals and lets you edit it. Once edited by hand, the step stays a code step (with a note saying so).
+23. [ ] Run the following steps automatically after a step is committed in a bridge (on by default there, with a visible toggle); runs are cached and only use committed code, so this is cheap and safe. Outside bridges, keep explicit Run and "out of date".
+24. [ ] Jupyter-style keys in Flow: `Shift+Enter` commits, runs and moves to the next step; `Alt+Enter` does the same and inserts a step below; `Esc` leaves editing; `↑`/`↓` move between steps when nothing is being edited. All from the shared keymap (UiFriendliness task 17).
+25. [ ] Add a simple mode (default for bridges, switchable under View → Show technical details): hide hashes, block numbers and role words; say "Starting data", "Step 2", "Expected result" instead of have, Code #5, want. Technical details stay one hover away.
+26. [ ] When a bridge has several Examples, show a case switcher above the Have ("Case: Refunds ▾ · 2 of 3 pass") so the same steps can be checked against each case without leaving the page.
+27. [ ] Make the steps read like a recipe: each step's title is editable and defaults to what its form does ("Keep rows where status = paid"); the outline (task 8) lists them, so the page doubles as documentation of the transformation.
+
 Validation:
 13. [ ] Add tests for branching, shared inputs, multiple outputs, unconnected blocks and Examples, including edits and runs across Canvas/Flow switches. Check that no block is duplicated, no saved position or dependency changes, and drafts and stale/error states remain correct.
 14. [ ] Test long notebooks and 10,000-row tables for bounded rendering and responsiveness, using the existing stress-test budget. Add screenshot and keyboard tests at narrow and wide window sizes and at 67%, 100% and 200% UI scale; include a first-use walkthrough and an error state to check that the essential next action is obvious.
+28. [ ] Add a bridge to the example canvas (orders → expected line totals, starting with one empty step) and a test that applies the suggested steps from task 20 in order and ends with ✓. Use it in the `--demo` scenario and for a hallway usability test with someone who does not code: note where they hesitate.
 
 
 * Verification and [[HaveWantContract]] Diff Engine
 Specification by example: state what you have and what you want as tables, then write code until every want matches exactly. It should feel like a test runner where the tests are tables. Build it for one person playing both parts (expert and developer) first; sharing comes later.
 Done: `have` and `want` roles; hash comparison in `refresh_view` after every change; `✓ VERIFIED` badges on both sides with hover detail, "no match yet" on unmatched want tables; structured table diff engine in Rust (`table_diff.rs`: missing or extra columns, type and order mismatches, row counts, cell differences).
+For analysts, the same loop is shown as a **bridge** in Flow (FlowNotebook tasks 15–27): Have on top, Want at the bottom, steps in between.
 Where the loop breaks today: roles can only be set by the example canvas or by editing `.canvas.yaml`; a mismatch says "no match yet" but not why, because the diff engine is not called from the UI; and a want table is only checked against a derived table that happens to hash the same.
 
 Design: roles stay on blocks; an **Example** groups them.

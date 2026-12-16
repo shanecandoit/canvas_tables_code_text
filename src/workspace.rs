@@ -89,6 +89,10 @@ pub struct Workspace {
     running: HashMap<u64, u64>,
     manifest_writer: ManifestWriter,
     revision: u64,
+    ui_scale_saved: Option<u32>,
+    /// Host window size reported on the last frame, saved on the next frame
+    /// so a drag in progress does not write a file per pixel.
+    window_pending: Option<(f32, f32)>,
 }
 
 impl Workspace {
@@ -96,6 +100,39 @@ impl Workspace {
     /// starts as the example canvas or blank; the example queues its runs,
     /// which start on the first `apply`.
     pub fn open(root: impl AsRef<Path>, start: Start) -> Result<Self, String> {
+        Self::open_with_start(root, start, None)
+    }
+
+    /// The window size to open with, read from the same manifest as
+    /// `open` so an unreadable canvas still fails here instead of opening a
+    /// window first. `None` when there is no canvas yet.
+    pub fn window_size(root: impl AsRef<Path>) -> Result<Option<(f32, f32)>, String> {
+        let manifest_path = root.as_ref().join(".canvas.yaml");
+        if !manifest_path.exists() {
+            return Ok(None);
+        }
+        let manifest = CanvasManifest::load(&manifest_path)
+            .map_err(|error| format!("could not load {}: {error}", manifest_path.display()))?;
+        let root = root.as_ref();
+        let store = Arc::new(
+            ObjectStore::open(root).map_err(|error| format!("could not open .objects: {error}"))?,
+        );
+        let lua = LuaStateEngine::new(Arc::clone(&store), Start::Blank)
+            .map_err(|error| error.to_string())?;
+        lua.restore_workspace(&manifest, &store)
+            .map_err(|error| format!("could not restore canvas: {error}"))?;
+        lua.restored_window_size().map(Some)
+    }
+
+    /// Open a workspace whose objects live in `root/.objects/`. The document
+    /// starts as the example canvas or blank; the example queues its runs,
+    /// which start on the first `apply`. `window` is the size the host opened
+    /// with, kept as the saved size without touching the file.
+    pub fn open_with_start(
+        root: impl AsRef<Path>,
+        start: Start,
+        window: Option<(f32, f32)>,
+    ) -> Result<Self, String> {
         let root = root.as_ref();
         let manifest_path = root.join(".canvas.yaml");
         let existing = match CanvasManifest::load(&manifest_path) {
@@ -126,6 +163,12 @@ impl Workspace {
         }
         let worker = StarlarkWorker::new(store.cas(), STARLARK_WORKERS);
         let manifest_writer = ManifestWriter::new(manifest_path, Arc::clone(&store))?;
+        // `None` until the scale has been saved, so a file written before
+        // `ui_scale` existed gets one on the first save.
+        let ui_scale_saved = lua.ui_scale().ok().map(f32::to_bits);
+        if let Some((width, height)) = window {
+            let _ = lua.remember_window_size(width, height);
+        }
         Ok(Self {
             lua,
             worker,
@@ -133,6 +176,8 @@ impl Workspace {
             running: HashMap::new(),
             manifest_writer,
             revision: 0,
+            ui_scale_saved,
+            window_pending: None,
         })
     }
 
@@ -176,6 +221,13 @@ impl Workspace {
         }) {
             self.save_manifest()?;
         }
+        if messages
+            .iter()
+            .any(|message| matches!(message, Msg::ScaleUi(_)))
+        {
+            self.save_ui_scale_if_changed()?;
+        }
+        self.save_window_if_moved()?;
         self.dispatch_runs()
     }
 
@@ -308,12 +360,47 @@ impl Workspace {
         self.save_manifest()
     }
 
+    /// Host reports the window size each frame; it is saved on the next
+    /// frame once it stops changing, so a drag does not write per pixel.
+    /// Rust only pedals the size; Lua decides what to store and the bounds.
+    pub fn report_window_size(&mut self, width: f32, height: f32) {
+        self.window_pending = Some((width, height));
+    }
+
     fn save_manifest(&self) -> Result<(), String> {
         let manifest = self
             .lua
             .workspace_manifest()
             .map_err(|error| error.to_string())?;
         self.manifest_writer.save(manifest)
+    }
+
+    /// Save when a `ScaleUi` step actually moved the UI scale. A step at the
+    /// end of the preset list changes nothing and does not touch the file.
+    fn save_ui_scale_if_changed(&mut self) -> Result<(), String> {
+        let scale = self.lua.ui_scale().map_err(|error| error.to_string())?;
+        if self.ui_scale_saved != Some(scale.to_bits()) {
+            self.ui_scale_saved = Some(scale.to_bits());
+            self.save_manifest()?;
+        }
+        Ok(())
+    }
+
+    /// The host reports its window size after a resize; this notices when
+    /// the size came back and stays. Lua clamps and rounds the numbers, so
+    /// the stored size is what the next session would actually get.
+    fn save_window_if_moved(&mut self) -> Result<(), String> {
+        let Some((width, height)) = self.window_pending.take() else {
+            return Ok(());
+        };
+        let changed = self
+            .lua
+            .remember_window_size(width, height)
+            .map_err(|error| error.to_string())?;
+        if changed {
+            self.save_manifest()?;
+        }
+        Ok(())
     }
 }
 
@@ -376,6 +463,95 @@ mod tests {
     use crate::test_support::TempWorkspace;
 
     const WAIT: Duration = Duration::from_secs(10);
+
+    /// Wait for the debounced manifest writer to flush.
+    fn wait_for_manifest(folder: &TempWorkspace) -> CanvasManifest {
+        let path = folder.path().join(".canvas.yaml");
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            if let Ok(manifest) = CanvasManifest::load(&path)
+                && manifest.ui_scale == 1.1
+                && manifest.window.is_some()
+            {
+                return manifest;
+            }
+            assert!(std::time::Instant::now() < deadline, "canvas was not saved");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// UI scale and window size are remembered in the canvas like the
+    /// camera, and the next session opens with them.
+    #[test]
+    fn ui_scale_and_window_size_are_remembered_between_sessions() {
+        let folder = TempWorkspace::new();
+        {
+            let mut workspace = Workspace::open_with_start(
+                folder.path(),
+                Start::Blank,
+                Some((1280.0, 800.0)),
+            )
+            .unwrap();
+            workspace
+                .apply(&[Msg::ScaleUi(1), Msg::ScaleUi(1)])
+                .unwrap();
+            workspace.report_window_size(1512.0, 944.0);
+            // The size is saved a frame later, so give it one.
+            workspace.apply(&[]).unwrap();
+            assert!((workspace.snapshot().unwrap().ui_scale - 1.1).abs() < 1e-6);
+        }
+        let manifest = wait_for_manifest(&folder);
+        assert!((manifest.ui_scale - 1.1).abs() < 1e-6);
+        assert_eq!(
+            manifest.window,
+            Some(crate::manifest::WindowSize {
+                width: 1512.0,
+                height: 944.0
+            })
+        );
+
+        assert_eq!(
+            Workspace::window_size(folder.path()).unwrap(),
+            Some((1512.0, 944.0))
+        );
+        let restored = Workspace::open(folder.path(), Start::Example).unwrap();
+        assert!((restored.snapshot().unwrap().ui_scale - 1.1).abs() < 1e-6);
+    }
+
+    /// A new workspace reports no remembered size, so the host keeps its
+    /// default, and a scale step at the end of the preset list is a no-op.
+    #[test]
+    fn a_new_workspace_has_no_remembered_window_and_scale_steps_clamp() {
+        let folder = TempWorkspace::new();
+        assert_eq!(Workspace::window_size(folder.path()).unwrap(), None);
+        let mut workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+        workspace
+            .apply(&[Msg::ScaleUi(100), Msg::ScaleUi(-100)])
+            .unwrap();
+        assert_eq!(workspace.snapshot().unwrap().ui_scale_label, "100%");
+    }
+
+    /// Hand-edited files: an old canvas has neither key, a scale off the
+    /// presets snaps to the nearest one, and a nonsense window is replaced.
+    #[test]
+    fn hand_edited_scale_and_window_values_are_sanitized_in_lua() {
+        let folder = TempWorkspace::new();
+        let mut manifest = CanvasManifest::new("Old".into());
+        manifest.ui_scale = 0.62;
+        manifest.window = Some(crate::manifest::WindowSize {
+            width: 10.0,
+            height: f32::NAN,
+        });
+        manifest.save(folder.path().join(".canvas.yaml")).unwrap();
+
+        let workspace = Workspace::open(folder.path(), Start::Blank).unwrap();
+        let snapshot = workspace.snapshot().unwrap();
+        assert_eq!(snapshot.ui_scale_label, "67%");
+        assert_eq!(
+            Workspace::window_size(folder.path()).unwrap(),
+            Some((1280.0, 800.0))
+        );
+    }
 
     #[test]
     fn workspace_restores_committed_content_layout_camera_and_connections() {

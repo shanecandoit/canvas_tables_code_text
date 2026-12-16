@@ -17,6 +17,10 @@ local DEFAULT_ROLES = { text = "note", code = "transform", table = "input" }
 local KIND_NAMES = { text = "Text", code = "Code", table = "Table" }
 -- Steps for the UI scale controls and Ctrl+Plus / Ctrl+Minus.
 local UI_SCALES = { 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0 }
+-- Window size bounds for the remembered size between sessions. The minimum
+-- matches what the host window allows; the default opens on a laptop screen.
+local WINDOW_MIN = { width = 400, height = 300 }
+local WINDOW_DEFAULT = { width = 1280, height = 800 }
 
 -- Messages that leave the toolbar notice alone (frequent, low-level ones).
 local QUIET_MESSAGES = {
@@ -98,6 +102,35 @@ local function insert_snippet(code_id, snippet_id)
     end
     code.draft = { kind = "code", value = source }
     document.notice = "Starter inserted. Ctrl+Shift+Enter commits and runs it; Esc brings back the committed code."
+end
+
+-- Keep a remembered UI scale on one of the offered preset steps: a hand-edited
+-- value like 1.3 becomes the closest preset, and nonsense falls back to 100%.
+local function nearest_ui_scale(value)
+    if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
+        return 1.0
+    end
+    local nearest, distance = 1.0, math.huge
+    for _, scale in ipairs(UI_SCALES) do
+        if math.abs(scale - value) < distance then
+            nearest, distance = scale, math.abs(scale - value)
+        end
+    end
+    return nearest
+end
+
+-- A remembered window dimension, or `nil` when it is missing or nonsense.
+-- Values outside the bounds clamp instead of being thrown away.
+local function restore_window_size(saved)
+    local width = saved and saved.width
+    local height = saved and saved.height
+    if type(width) ~= "number" or width ~= width or type(height) ~= "number" or height ~= height then
+        return nil
+    end
+    return {
+        width = math.max(WINDOW_MIN.width, math.floor(width + 0.5)),
+        height = math.max(WINDOW_MIN.height, math.floor(height + 0.5)),
+    }
 end
 
 local function scale_ui(step)
@@ -370,6 +403,7 @@ function initialize(options)
         notice = nil,
         snippets = snippets.menu(),
         ui_scale = 1.0,
+        window = { width = WINDOW_DEFAULT.width, height = WINDOW_DEFAULT.height },
         flow_mode = false,
         deleted_history = {},
     }
@@ -555,6 +589,24 @@ function take_run_requests()
     return take_runs()
 end
 
+-- The window size the host should restore. Read before the window exists, so
+-- the manifest load can still report an error instead of half-opening.
+function restored_window_size()
+    return document.window.width, document.window.height
+end
+
+-- The host reports its window size; `true` when the manifest should be saved.
+function remember_window_size(width, height)
+    if type(width) == "number" and type(height) == "number" and width == width and height == height then
+        width, height = math.floor(width + 0.5), math.floor(height + 0.5)
+        if document.window.width ~= width or document.window.height ~= height then
+            document.window = { width = width, height = height }
+            return true
+        end
+    end
+    return false
+end
+
 function snapshot()
     return document
 end
@@ -565,6 +617,9 @@ function workspace_manifest()
         version = 1, title = document.title or "Untitled",
         viewport = { pan_x = document.camera.offset_x, pan_y = document.camera.offset_y,
             zoom = document.camera.zoom },
+        -- Remember the UI scale between sessions, like the camera above.
+        ui_scale = document.ui_scale,
+        window = { width = document.window.width, height = document.window.height },
         blocks = {}, arrows = {},
     }
     local uuids = {}
@@ -590,6 +645,11 @@ end
 -- to Lua, so a failed load cannot replace the current document.
 function restore_workspace(saved)
     document.title = saved.title
+    -- Older manifests predate `ui_scale`; absent means 100%.
+    document.ui_scale = nearest_ui_scale(saved.ui_scale)
+    -- Older manifests predate `window`; the host keeps the default size then.
+    document.window = restore_window_size(saved.window)
+        or { width = WINDOW_DEFAULT.width, height = WINDOW_DEFAULT.height }
     document.camera = { offset_x = saved.viewport.pan_x, offset_y = saved.viewport.pan_y,
         zoom = saved.viewport.zoom }
     document.blocks, document.arrows, document.run_requests = {}, {}, {}

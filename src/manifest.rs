@@ -19,6 +19,25 @@ pub struct CanvasManifest {
     pub viewport: Viewport,
     pub blocks: Vec<BlockEntry>,
     pub arrows: Vec<ArrowEntry>,
+    /// UI scale chosen by the user, remembered between sessions. It is
+    /// separate from `viewport.zoom`, which pans the camera. Lua decides
+    /// valid values (presets), so this only carries the number.
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    /// Window size chosen last session; absent when it was never saved.
+    /// Lua decides valid values and the bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowSize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+fn default_ui_scale() -> f32 {
+    1.0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,6 +101,8 @@ impl CanvasManifest {
             viewport: Viewport::default(),
             blocks: Vec::new(),
             arrows: Vec::new(),
+            ui_scale: default_ui_scale(),
+            window: None,
         }
     }
 

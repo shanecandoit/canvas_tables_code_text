@@ -505,15 +505,17 @@ impl App {
     /// from `lua/demo.lua` drive the app and it closes when they finish.
     /// The demo uses a fresh temporary folder, so it never changes the
     /// canvas in the current folder; screenshots still go to `screenshots/`.
-    pub fn new() -> Result<Self, String> {
+    /// `window` is the size the host opened with, saved on the first real
+    /// resize.
+    pub fn new(window: Option<(f32, f32)>) -> Result<Self, String> {
         let demo = std::env::args().any(|arg| arg == "--demo");
         let workspace = if demo {
             let root = std::env::temp_dir().join(format!("canvas-demo-{}", uuid::Uuid::now_v7()));
             std::fs::create_dir_all(&root)
                 .map_err(|error| format!("could not create {}: {error}", root.display()))?;
-            Workspace::open(&root, Start::Example)?
+            Workspace::open_with_start(&root, Start::Example, None)?
         } else {
-            Workspace::open(".", Start::Example)?
+            Workspace::open_with_start(".", Start::Example, window)?
         };
         let demo_steps = if demo {
             workspace.demo_scenario()?
@@ -751,6 +753,11 @@ impl eframe::App for App {
         // Setting it requests a repaint, so a change shows straight away.
         if (ctx.zoom_factor() - self.snapshot.ui_scale).abs() > f32::EPSILON {
             ctx.set_zoom_factor(self.snapshot.ui_scale);
+        }
+        // Window size is a host fact, so Rust reads it and Lua decides what
+        // to store; the size is saved on the next frame.
+        if let Some(size) = ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.size())) {
+            self.workspace.report_window_size(size.x, size.y);
         }
         if self.workspace.is_running() {
             // Keep polling while a run is in flight, without busy-looping.

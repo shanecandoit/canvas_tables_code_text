@@ -134,6 +134,30 @@ impl LuaStateEngine {
         Ok(RenderSnapshot::from_lua_document(document))
     }
 
+    /// The document's UI scale, without building a whole render snapshot.
+    pub fn ui_scale(&self) -> LuaResult<f32> {
+        let snapshot: Function = self.lua.globals().get("snapshot")?;
+        let document: Table = snapshot.call(())?;
+        document.get("ui_scale")
+    }
+
+    /// The window size the host should open with. Needs no object store, so
+    /// it can be read from the manifest before the workspace is opened.
+    pub fn restored_window_size(&self) -> Result<(f32, f32), String> {
+        let restore: Function = self
+            .lua
+            .globals()
+            .get("restored_window_size")
+            .map_err(|error| error.to_string())?;
+        restore.call(()).map_err(|error| error.to_string())
+    }
+
+    /// Tell Lua the host's window size; `true` when it changed.
+    pub fn remember_window_size(&self, width: f32, height: f32) -> LuaResult<bool> {
+        let remember: Function = self.lua.globals().get("remember_window_size")?;
+        remember.call((width, height))
+    }
+
     /// Read the scripted `--demo` steps from `lua/demo.lua`.
     pub fn demo_scenario(&self) -> LuaResult<Vec<DemoStep>> {
         let require: Function = self.lua.globals().get("require")?;
