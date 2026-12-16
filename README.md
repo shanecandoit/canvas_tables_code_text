@@ -8,7 +8,11 @@ Basic `egui`/`eframe` app with movable, editable text boxes on a dotted canvas.
 make run        # or: cargo run
 ```
 
-Other Makefile targets: `make build`, `make check`, `make clippy`,
+`make all` formats, tests, lints, checks, and builds the debug binary, then
+starts a release build in the background. Check `target/release-build.log`
+for its progress or errors; `make all` does not report its eventual result.
+Run `make release` to build the release binary in the foreground and receive
+its exit status. Other targets: `make build`, `make check`, `make clippy`,
 `make fmt`, `make test`, `make clean`.
 
 ## The example canvas
@@ -71,15 +75,11 @@ Elm-style split, factored into four layers:
 - `src/canvas.rs` — **Canvas view and transforms.** Converts the Lua camera
   snapshot to screen coordinates, draws the grid/origin, detects gestures,
   and renders blocks while emitting messages; it does not own document state.
-- `src/lua.rs` + `lua/app.lua` — **Lua VM and reducer.** Embedded `mlua`
-  VM owns the authoritative blocks, drafts, camera, arrows, run status, UI
-  scale and the run queue (including the cycle check). It also works out
-  what the view shows (`refresh_view`): header labels, badges, Inputs menu
-  choices, input lines and run status text, so Rust only draws them. Rust
-  provides host APIs to commit objects and make UUIDs; the view receives a
-  snapshot. App logic goes in Lua wherever it can.
-- `lua/example.lua` — the sample canvas, as data. `lua/snippets.lua` — the
-  starter programs. Both are loaded with `require`.
+- `src/lua.rs` + `lua/` — **Lua VM and reducer.** Lua owns the document,
+  run queue, UI scale and view projections. `app.lua` routes messages,
+  `blocks.lua` manages blocks, and `dataflow.lua` handles connections and
+  runs. `example.lua` and `snippets.lua` provide the sample and starters.
+  All modules are embedded; Rust provides storage and other host services.
 - `src/workspace.rs` — ties the Lua document to the object store and the
   Starlark workers. The UI thread only applies messages and results.
 - `src/store.rs` — commits: hashes on the caller's thread, writes files on a

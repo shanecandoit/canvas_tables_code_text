@@ -14,16 +14,7 @@ local snippets = require("snippets")
 local document
 
 local DEFAULT_ROLES = { text = "note", code = "transform", table = "input" }
-local DEFAULT_SIZES = {
-    text = { width = 340, height = 220 },
-    code = { width = 420, height = 280 },
-    table = { width = 372, height = 220 },
-}
 local KIND_NAMES = { text = "Text", code = "Code", table = "Table" }
--- One dot-grid step: the gap between stacked blocks.
-local GRID = 24
--- The gap between a Code block and the tables it writes.
-local OUTPUT_GAP = 60
 -- Steps for the UI scale controls and Ctrl+Plus / Ctrl+Minus.
 local UI_SCALES = { 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0 }
 
@@ -46,34 +37,10 @@ local RUN_STATES = {
     },
 }
 
-local function find_block(id)
-    for _, block in ipairs(document.blocks) do
-        if block.id == id then
-            return block
-        end
-    end
-    return nil
-end
-
-local function find_block_by_uuid(uuid)
-    for _, block in ipairs(document.blocks) do
-        if block.uuid == uuid then
-            return block
-        end
-    end
-    return nil
-end
-
-local function copy_value(value)
-    if type(value) ~= "table" then
-        return value
-    end
-    local result = {}
-    for key, child in pairs(value) do
-        result[key] = copy_value(child)
-    end
-    return result
-end
+local make_blocks = require("blocks")
+local make_dataflow = require("dataflow")
+local find_block, commit_content, new_block, add_block, align_blocks, begin_edit
+local reaches, connect_input, mark_downstream_stale, toggle_input, run_code, run_finished, delete_block, take_runs
 
 local function plural(count, word)
     if count == 1 then
@@ -91,320 +58,6 @@ local function set_run(code, status, fields)
         run[key] = value
     end
     code.run = run
-end
-
--- Persist content as the block's next revision. Raises on failure before
--- touching the block, so a failed commit leaves the draft in place.
-local function commit_content(block, content)
-    local committed = store:commit(block.uuid, content, block.head_sha256)
-    local changed = committed.sha256 ~= block.head_sha256
-    block.head_sha256 = committed.sha256
-    block.content = committed.content
-    return changed
-end
-
--- `fields` may set title, width, height and uuid. Without `content` the
--- caller fills in content and head_sha256 (a run's output already stored).
-local function new_block(kind, role, x, y, content, fields)
-    fields = fields or {}
-    local size = DEFAULT_SIZES[kind] or error("unknown block kind: " .. tostring(kind))
-    local id = document.next_id
-    document.next_id = id + 1
-    local block = {
-        id = id, uuid = fields.uuid or host.new_uuid(), kind = kind, role = role,
-        title = fields.title, x = x, y = y,
-        width = fields.width or size.width, height = fields.height or size.height,
-        hidden = false, edit_mode = false, draft = nil, head_sha256 = nil, run = nil,
-    }
-    if kind == "code" then
-        set_run(block, "idle")
-    end
-    if content then
-        -- Placing a block commits its first revision (parent_sha256 = nil).
-        commit_content(block, content)
-    end
-    table.insert(document.blocks, block)
-    return block
-end
-
-local function blank_content(kind)
-    if kind == "text" then
-        return { kind = "text", value = "" }
-    elseif kind == "code" then
-        return {
-            kind = "code",
-            value = "def transform(inputs):\n    return table(columns=[], rows=[])"
-        }
-    elseif kind == "table" then
-        return {
-            kind = "table",
-            value = { columns = { "column_1" }, rows = { { "" } } }
-        }
-    end
-    error("unknown block kind: " .. tostring(kind))
-end
-
-local function add_block(kind)
-    local offset = (#document.blocks % 8) * 28
-    new_block(kind, DEFAULT_ROLES[kind], 60 + offset, 60 + offset, blank_content(kind))
-end
-
-local function align_blocks()
-    local ordered_blocks = {}
-    for _, block in ipairs(document.blocks) do
-        table.insert(ordered_blocks, block)
-    end
-    table.sort(ordered_blocks, function(left, right)
-        return left.id < right.id
-    end)
-
-    local y = GRID
-    for _, block in ipairs(ordered_blocks) do
-        block.x = GRID
-        block.y = y
-        y = y + block.height + GRID
-    end
-end
-
-local function begin_edit(block)
-    block.draft = copy_value(block.content)
-    block.edit_mode = true
-end
-
--- Dataflow wiring ------------------------------------------------------
-
-local function add_arrow(from_id, to_id, binding)
-    local arrow = { id = document.next_arrow_id, from = from_id, to = to_id, binding = binding }
-    document.next_arrow_id = document.next_arrow_id + 1
-    table.insert(document.arrows, arrow)
-    return arrow
-end
-
--- Depth-first search: can `goal` be reached from `start` along arrows?
--- Iterative, with a visited set, so it stays linear on any graph.
-local function reaches(start, goal)
-    local stack, seen = { start }, { [start] = true }
-    while #stack > 0 do
-        local current = table.remove(stack)
-        if current == goal then
-            return true
-        end
-        for _, arrow in ipairs(document.arrows) do
-            if arrow.from == current and not seen[arrow.to] then
-                seen[arrow.to] = true
-                table.insert(stack, arrow.to)
-            end
-        end
-    end
-    return false
-end
-
--- A finished or failed run no longer describes the current code and inputs.
-local function mark_stale(code)
-    local status = code.run and code.run.status
-    if status == "ok" or status == "error" then
-        set_run(code, "stale")
-    end
-end
-
--- A new revision of `block` makes results computed from it out of date.
-local function mark_downstream_stale(block)
-    if block.kind == "code" then
-        mark_stale(block)
-    end
-    for _, arrow in ipairs(document.arrows) do
-        if arrow.from == block.id then
-            local target = find_block(arrow.to)
-            if target and target.kind == "code" then
-                mark_stale(target)
-            end
-        end
-    end
-end
-
--- The name a table has inside a Code block: from its title (`Orders` is
--- `inputs.orders`), or `table_<id>` without one. Unique per Code block.
-local function input_binding(code_id, source)
-    local base = host.binding_name(source.title or ("table " .. source.id))
-    local taken = {}
-    for _, arrow in ipairs(document.arrows) do
-        if arrow.to == code_id then
-            taken[arrow.binding] = true
-        end
-    end
-    local name, suffix = base, 2
-    while taken[name] do
-        name = base .. "_" .. suffix
-        suffix = suffix + 1
-    end
-    return name
-end
-
--- Connect a table to a Code block. Returns the arrow, or nil and why not.
-local function connect_input(code, source)
-    if reaches(code.id, source.id) then
-        return nil, string.format(
-            "Not connected: Table #%d is computed from Code #%d, so using it as an input would make a loop.",
-            source.id, code.id)
-    end
-    return add_arrow(source.id, code.id, input_binding(code.id, source))
-end
-
-local function toggle_input(code_id, table_id)
-    local code, source = find_block(code_id), find_block(table_id)
-    if not code or not source or code.kind ~= "code" or source.kind ~= "table" then
-        return
-    end
-    for index, arrow in ipairs(document.arrows) do
-        if arrow.from == table_id and arrow.to == code_id then
-            table.remove(document.arrows, index)
-            mark_stale(code)
-            return
-        end
-    end
-    local arrow, refusal = connect_input(code, source)
-    if not arrow then
-        document.notice = refusal
-        return
-    end
-    mark_stale(code)
-end
-
--- Runs -----------------------------------------------------------------
-
-local function run_code(id)
-    local code = find_block(id)
-    if not code or code.kind ~= "code" or code.edit_mode then
-        return
-    end
-    set_run(code, "running")
-    table.insert(document.run_requests, code.id)
-end
-
--- Where the next table a Code block writes goes: to its right, below the
--- tables it already writes.
-local function next_output_position(code)
-    local x, y = code.x + code.width + OUTPUT_GAP, code.y
-    for _, arrow in ipairs(document.arrows) do
-        if arrow.from == code.id then
-            local output = find_block(arrow.to)
-            if output then
-                y = math.max(y, output.y + output.height + GRID)
-            end
-        end
-    end
-    return x, y
-end
-
--- A plain table result takes the Code block's title, so a Code block that
--- reads it later gets a matching name; a named output takes its key.
-local function output_title(code, binding)
-    if binding == "result" then
-        return code.title
-    end
-    return binding
-end
-
--- The first result for a binding: a new derived table, already stored by
--- the worker under `output.uuid`.
-local function place_output(code, output)
-    local x, y = next_output_position(code)
-    local block = new_block("table", "derived", x, y, nil,
-        { uuid = output.uuid, title = output_title(code, output.binding) })
-    add_arrow(code.id, block.id, output.binding)
-    return block
-end
-
-local function format_elapsed(ms)
-    if ms < 1 then
-        return "under 1 ms"
-    elseif ms < 1000 then
-        return string.format("%d ms", math.floor(ms + 0.5))
-    end
-    return string.format("%.1f s", ms / 1000)
-end
-
--- `6 rows × 4 cols`, or `large 3 rows · small 3 rows` for several outputs.
-local function describe_outputs(outputs)
-    if #outputs == 1 then
-        local value = outputs[1].content.value
-        return plural(#value.rows, "row") .. " × " .. plural(#value.columns, "col")
-    end
-    local parts = {}
-    for _, output in ipairs(outputs) do
-        table.insert(parts, output.binding .. " " .. plural(#output.content.value.rows, "row"))
-    end
-    return table.concat(parts, " · ")
-end
-
-local function run_finished(message)
-    local code = find_block(message.id)
-    local returned = {}
-    for _, output in ipairs(message.outputs) do
-        returned[output.binding] = true
-        local target = find_block_by_uuid(output.uuid)
-        if not target and code then
-            target = place_output(code, output)
-        end
-        if target and target.head_sha256 ~= output.sha256 then
-            target.head_sha256 = output.sha256
-            target.content = output.content
-            mark_downstream_stale(target)
-        end
-    end
-    if not code then
-        return
-    end
-    if message.error then
-        set_run(code, "error", { message = message.error })
-        return
-    end
-
-    local parts = { message.cache_hit and "✓ cached" or "✓ done", describe_outputs(message.outputs) }
-    if not message.cache_hit then
-        table.insert(parts, format_elapsed(message.elapsed_ms or 0))
-    end
-    local fields = { cache_hit = message.cache_hit, tone = "ok" }
-    -- Tables this block wrote before but did not return this time keep
-    -- their old rows; say so rather than deleting them.
-    local missing = {}
-    for _, arrow in ipairs(document.arrows) do
-        if arrow.from == code.id and not returned[arrow.binding] then
-            table.insert(missing, string.format("%s (Table #%d)", arrow.binding, arrow.to))
-        end
-    end
-    if #missing > 0 then
-        table.insert(parts, plural(#missing, "output") .. " not returned")
-        fields.tone = "warn"
-        fields.hint = "Not returned by this run, so they keep their old rows: "
-            .. table.concat(missing, ", ") .. ". Return them again, or delete those tables."
-    end
-    fields.label = table.concat(parts, " · ")
-    set_run(code, "ok", fields)
-end
-
-local function delete_block(id)
-    for index, block in ipairs(document.blocks) do
-        if block.id == id then
-            table.remove(document.blocks, index)
-            break
-        end
-    end
-    for index = #document.arrows, 1, -1 do
-        local arrow = document.arrows[index]
-        if arrow.from == id or arrow.to == id then
-            local downstream = find_block(arrow.to)
-            if downstream and downstream.kind == "code" then
-                mark_stale(downstream)
-            end
-            table.remove(document.arrows, index)
-        end
-    end
-    for index = #document.run_requests, 1, -1 do
-        if document.run_requests[index] == id then
-            table.remove(document.run_requests, index)
-        end
-    end
 end
 
 -- Snippets and UI scale ------------------------------------------------
@@ -645,6 +298,13 @@ function initialize(options)
         snippets = snippets.menu(),
         ui_scale = 1.0,
     }
+    local blocks = make_blocks(document, set_run)
+    find_block, commit_content, new_block = blocks.find_block, blocks.commit_content, blocks.new_block
+    add_block, align_blocks, begin_edit = blocks.add_block, blocks.align_blocks, blocks.begin_edit
+    local flow = make_dataflow(document, blocks, set_run, plural)
+    reaches, connect_input, mark_downstream_stale = flow.reaches, flow.connect_input, flow.mark_downstream_stale
+    toggle_input, run_code, run_finished = flow.toggle_input, flow.run_code, flow.run_finished
+    delete_block, take_runs = flow.delete_block, flow.take_run_requests
     if options.example then
         build_example()
     end
@@ -752,36 +412,8 @@ function apply_messages(messages)
     end
 end
 
--- Hand queued runs to Rust: hashes only, so the worker reads the committed
--- objects and never sees uncommitted drafts.
 function take_run_requests()
-    local jobs = {}
-    for _, id in ipairs(document.run_requests) do
-        local code = find_block(id)
-        if code then
-            local job = { code_id = id, code_sha256 = code.head_sha256, inputs = {}, targets = {} }
-            for _, arrow in ipairs(document.arrows) do
-                if arrow.to == id then
-                    local source = find_block(arrow.from)
-                    if source then
-                        table.insert(job.inputs,
-                            { binding = arrow.binding, head_sha256 = source.head_sha256 })
-                    end
-                elseif arrow.from == id then
-                    local target = find_block(arrow.to)
-                    if target then
-                        table.insert(job.targets, {
-                            binding = arrow.binding, uuid = target.uuid,
-                            head_sha256 = target.head_sha256,
-                        })
-                    end
-                end
-            end
-            table.insert(jobs, job)
-        end
-    end
-    document.run_requests = {}
-    return jobs
+    return take_runs()
 end
 
 function snapshot()

@@ -162,7 +162,7 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                 };
                 egui::Frame::none()
                     .fill(Color32::from_gray(38))
-                    .stroke(Stroke::new(1.0, frame_color))
+                    .stroke(Stroke::new(1.0_f32, frame_color))
                     .inner_margin(egui::Margin::same(8.0))
                     .show(ui, |ui| {
                         let content_size = Vec2::new(
@@ -319,7 +319,7 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                     Pos2::new(bottom_right.x - length, bottom_right.y),
                                     Pos2::new(bottom_right.x, bottom_right.y - length),
                                 ],
-                                Stroke::new(1.0, grip),
+                                Stroke::new(1.0_f32, grip),
                             );
                         }
                         if resize_response.dragged() {
@@ -656,7 +656,7 @@ fn draw_arrows(painter: &egui::Painter, viewport: Rect, camera: &Camera, model: 
             ],
             false,
             Color32::TRANSPARENT,
-            Stroke::new(1.5, color),
+            Stroke::new(1.5_f32, color),
         ));
         painter.add(egui::Shape::convex_polygon(
             vec![end, end + Vec2::new(-9.0, -4.5), end + Vec2::new(-9.0, 4.5)],
@@ -710,7 +710,7 @@ fn draw_offscreen_indicators(
         let edge = center + direction * distance_x.min(distance_y);
         let perpendicular = Vec2::new(-direction.y, direction.x);
         let base = edge - direction * 10.0;
-        painter.line_segment([edge - direction * 22.0, base], Stroke::new(1.0, color));
+        painter.line_segment([edge - direction * 22.0, base], Stroke::new(1.0_f32, color));
         painter.add(egui::Shape::convex_polygon(
             vec![edge, base + perpendicular * 4.0, base - perpendicular * 4.0],
             color,
@@ -743,13 +743,13 @@ fn draw_grid_and_origin(painter: &egui::Painter, rect: &Rect, camera: &Camera) {
         wx += 24.0;
     }
 
-    let axis = Stroke::new(1.0, Color32::from_gray(90));
+    let axis = Stroke::new(1.0_f32, Color32::from_gray(90));
     painter.line_segment([origin, Pos2::new(rect.max.x, origin.y)], axis);
     painter.line_segment([origin, Pos2::new(origin.x, rect.max.y)], axis);
 
     let accent = Color32::from_rgb(120, 180, 255);
     painter.circle_filled(origin, 3.5 * camera.zoom, accent);
-    painter.circle_stroke(origin, 6.0 * camera.zoom, Stroke::new(1.0, accent));
+    painter.circle_stroke(origin, 6.0 * camera.zoom, Stroke::new(1.0_f32, accent));
     painter.text(
         origin + Vec2::new(10.0, 10.0) * camera.zoom,
         Align2::LEFT_TOP,
