@@ -11,6 +11,7 @@ Built with Rust (`eframe`/`egui` 0.29), an embedded Lua 5.4 state engine
 - [spec.md](spec.md): design and data formats
 - [tasks.md](tasks.md): what is done and what is next
 - [user-guide.html](user-guide.html): guide for people using the app
+- [docs/Home.md](docs/Home.md): Obsidian-style architecture notes (component and feature pages)
 
 ## Run
 
