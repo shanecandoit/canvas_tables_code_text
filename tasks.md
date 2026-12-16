@@ -12,7 +12,7 @@ Done: `eframe` window with native HiDPI scale combined with the Lua zoom; bundle
 
 
 * UI Responsiveness and [[Watchdog]]
-Done: slow work (runs, input reads, hashing, object writes) is off the UI thread; a frame watchdog warns past 50 ms with per-phase timings and exits with a report in `logs/watchdog.log` past 2 s (thresholds set by environment variables).
+Done: Starlark runs, their input reads, and object writes are off the UI thread; a frame watchdog warns past 50 ms with per-phase timings and exits with a report in `logs/watchdog.log` past 2 s (thresholds set by environment variables). Table typing and content hashing during commit still run on the UI thread.
 1. [ ] Send incremental snapshot changes instead of the whole document. (Done: idle frames reuse the last snapshot; batches and finished runs invalidate it.)
 2. [ ] Add a debug overlay (toggle with `F12`) showing frame time, per-phase timings, snapshot size and runs in flight.
 3. [ ] Add a scripted `--demo` mode that drives the app through a fixed set of messages, saves a screenshot and exits. It fails if any frame exceeds the budget, so it can catch visual and speed regressions in CI.
@@ -101,36 +101,45 @@ Done: longest-path rank solver in Lua; centered, scrollable Flow view with compa
 
 
 * Verification and [[HaveWantContract]] Diff Engine
-Specification by example: a domain expert states what they have and what they want as tables, and a developer writes code until every want matches exactly. The loop is: **author** examples → **scaffold** code → **run** → **see the gap** → **fix** → **verified** → **hand off**, and it should feel like a test runner where the tests are tables.
+Specification by example: state what you have and what you want as tables, then write code until every want matches exactly. It should feel like a test runner where the tests are tables. Build it for one person playing both parts (expert and developer) first; sharing comes later.
 Done: `have` and `want` roles; hash comparison in `refresh_view` after every change; `✓ VERIFIED` badges on both sides with hover detail, "no match yet" on unmatched want tables; structured table diff engine in Rust (`table_diff.rs`: missing or extra columns, type and order mismatches, row counts, cell differences).
 Where the loop breaks today: roles can only be set by the example canvas or by editing `.canvas.yaml`; a mismatch says "no match yet" but not why, because the diff engine is not called from the UI; and a want table is only checked against a derived table that happens to hash the same.
 
-Pairing and the gap (core):
-1. [ ] Pair a `derived` table with a `want` table explicitly: drag or pick "Compare with…" on either one, stored as an arrow with kind `expects` in `.canvas.yaml`. Pairing is the contract; matching by equal hash stays as the fallback for unpaired tables.
-2. [ ] When a pair differs, run `diff_tables` in Rust (on a worker for large tables) and pass a summary to Lua. Show it on both blocks and in the Code block's run status: `✗ 2 of 3 rows differ · missing column total`, instead of "no match yet".
-3. [ ] Render inline red and green cell diff highlights inside mismatched tables, with `expected` and `actual` on hover, and mark missing or extra rows and columns.
-4. [ ] Add a side-by-side diff view (expected | actual) for a pair, with "next difference" navigation, that scrolls both tables together.
-5. [ ] Explain type mismatches in words: "`qty` is text in want, number in result: `007` stays text, write `int(...)`", since typed hashing makes `4` and `"4"` different.
+Design: roles stay on blocks; an **Example** groups them.
+- A role says what one table means (`have`, `want`), so it stays a per-block property, set with a picker. Roles are not regions: a table's meaning must not change because it was nudged a few pixels.
+- An **Example** is a frame on the canvas holding one scenario: its have tables, its want tables and its notes, in two lanes (Have | Want). Dropping or creating a table in a lane sets its role. A Code block sits outside and is wired to one or more Examples; each Example is one test case for it.
+- Membership is stored, not computed from geometry: `.canvas.yaml` lists each Example's member UUIDs. Dragging a block into or out of a frame changes membership with a visible cue; moving the frame moves its members. A lasso selection can be turned into an Example, but the lasso only creates it.
+- Wiring a Code block to an Example binds the Example's have tables by title (`inputs.orders`), so the same code runs on every Example. The run's result for that Example is shown in the frame next to the want (the "actual" slot) and compared with it. That gives pairing, multiple cases and the place to show a diff, in one concept.
+- Examples hold data, not code, so they stay plain blocks plus a frame: nothing new is hashed, and a frame can be deleted without losing its tables.
 
-Authoring examples (domain expert):
-6. [ ] Add a role picker in the block header (`have`, `want`, `input`, `note`) with a one-line explanation of each; `derived` is set only by runs.
-7. [ ] Add a "New example" action that places an empty have table, an empty want table and a note side by side, already paired to a new Code block, so a domain expert starts from the shape of the contract.
-8. [ ] Seed a want table from its have table ("copy columns from…") so the expert only edits the rows that change and adds the new columns.
-9. [ ] Attach notes to a specific want row or cell ("rounded half up", "returns are negative"), shown as a marker on the cell and listed under the pair in Flow.
-10. [ ] Warn when a want table cannot possibly be produced from its have tables, for example a want value that appears in no input and no column could compute it. Keep it a hint, not an error.
+Example frames (core):
+1. [ ] Add an Example frame (`kind: example` entry in `.canvas.yaml` with `title`, member UUIDs and layout), drawn behind its members with a title bar and Have | Want lanes. Moving the frame moves its members; deleting it asks whether to keep the tables.
+2. [ ] Add a "New example" action that creates a frame with one empty have table, one empty want table and a note, and "Make example from selection", which asks for the role of any table without one.
+3. [ ] Add a role picker in the block header (`have`, `want`, `input`, `note`) with a one-line explanation of each; `derived` is set only by runs. Moving a table between lanes changes its role, and undo puts it back.
+4. [ ] Wire a Code block to Examples (Inputs menu lists Examples as well as tables). Check that every wired Example provides the same input names and say which one is missing a table, such as "Example *refunds* has no `products`".
+5. [ ] Run a Code block once per wired Example in the worker pool, with an execution cache key per Example. Show each result in its frame's actual slot; it is a `derived` block that belongs to the frame.
+6. [ ] Show a summary on the Code block, such as `2 of 3 examples verified`, and per-Example status on each frame title (`✓`, `✗ 2 rows differ`, `out of date`).
 
-Implementing (developer):
-11. [ ] Scaffold code from a pair: generate a `transform` that returns a table with the want's column names in order and a `for` loop over the first input, with `TODO` where values go. Runs, returns the right shape, and fails only on values.
-12. [ ] Support several example cases per transform: one Code block wired to several have/want sets (`case: "empty orders"`, `case: "refunds"`), each run separately, with a summary `2 of 3 cases verified` on the Code block. Edge cases become cases, not extra rows in one big table.
-13. [ ] Show a contracts panel listing every pair and case with its status, ordered by dependency, and click to jump to it. Add `Run all and verify`.
-14. [ ] "Accept result as want" on a mismatched pair (snapshot testing): shows the diff first, asks to confirm, and commits a new want revision with `parent_sha256` linked so the change is visible in history. Never automatic.
-15. [ ] Let a want table declare how it is compared, stored with the want and applied to both sides before hashing: ignore row order (sort by all columns), ignore column order, and round floats to N places. The default stays exact; any relaxation is shown on the badge (`✓ VERIFIED · any row order`).
+Seeing the gap:
+7. [ ] When an actual result and its want differ, run `diff_tables` in Rust (on a worker for large tables) and pass a summary to Lua: `✗ 2 of 3 rows differ · missing column total`, instead of "no match yet".
+8. [ ] Render inline red and green cell diff highlights in the actual table, with `expected` and `actual` on hover, and mark missing or extra rows and columns.
+9. [ ] Add a side-by-side diff view (expected | actual) for an Example, with "next difference" navigation, that scrolls both tables together.
+10. [ ] Explain type mismatches in words: "`qty` is text in want, number in result: `007` stays text, write `int(...)`", since typed hashing makes `4` and `"4"` different.
 
-Hand-off and trust:
-16. [ ] Mark a verification as stale when the want, a have, or the code changes after it passed, and show what changed ("want edited by expert after verification").
-17. [ ] Add a headless `verify` command (`canvas verify <folder>`) that runs every Code block and exits non-zero if any pair or case fails, printing the diff summaries, so a canvas can be checked in CI or in a Git hook.
-18. [ ] Add held-out cases: the expert can mark a case "hidden"; its tables are not shown in the developer's view, but `verify` and the contracts panel report whether it passes. This catches code fitted to the visible rows.
-19. [ ] Export a pair or case as a report (markdown or HTML: have, want, code, status, diff) that the expert can read without the app.
+Writing examples and code:
+11. [ ] Start a want table from the have table's columns ("copy columns from…") so only the changed rows and new columns need editing.
+12. [ ] Duplicate an Example to make an edge case quickly (same tables, new identities, title `copy of …`).
+13. [ ] Generate starter code from an Example: a `transform` that returns the want's column names in order and loops over the first input with `TODO` where values go. It runs and returns the right shape, failing only on values.
+14. [ ] Add an Examples panel listing every Example and its status, grouped by Code block, with click-to-jump and `Run all and verify`.
+15. [ ] "Accept actual as want" on a failing Example: shows the diff, asks to confirm, and commits a new want revision linked by `parent_sha256`. Never automatic.
+16. [ ] Let a want table declare how it is compared, applied to both sides before hashing: ignore row order, ignore column order, round floats to N places. The default stays exact; any relaxation shows on the badge (`✓ VERIFIED · any row order`).
+17. [ ] Mark a pass as stale when a want, a have or the code changes after it passed, and say which one changed.
+18. [ ] Add a headless `verify` command (`canvas verify <folder>`) that runs every Code block on every Example and exits non-zero on any failure, printing diff summaries, for CI or a Git hook.
+
+Later, once sharing between people exists:
+- Hidden examples a domain expert keeps back so code is not fitted to the visible rows.
+- Notes pinned to a want cell ("rounded half up"), and showing who changed a want after it passed.
+- An exported report (have, want, code, status, diff) for people without the app.
 
 
 * [[UiFriendliness]] and Onboarding

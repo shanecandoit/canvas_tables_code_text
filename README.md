@@ -78,8 +78,7 @@ The document follows an Elm-style cycle: views render a read-only snapshot
 and emit typed messages; Lua applies the messages to the model, invokes the
 commit service and queues runs; Rust performs storage and worker effects,
 then sends run results back as messages. The app reuses the snapshot on idle
-frames and rebuilds it when the
-document changes. Table edits send cell or column changes rather than a copy
+frames and rebuilds it when the document changes. Table edits send cell or column changes rather than a copy
 of the whole draft; tables render only visible rows.
 
 - `src/app.rs` — **App shell + typed messages.** Holds the Rust render

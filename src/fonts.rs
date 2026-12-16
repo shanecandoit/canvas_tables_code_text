@@ -13,7 +13,6 @@ use egui::text::{FontData, FontDefinitions, FontFamily};
 
 const INTER_VARIABLE: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
 const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../fonts/JetBrainsMono-Regular.ttf");
-const JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../fonts/JetBrainsMono-Bold.ttf");
 
 /// Build the font set for the whole app. Falls back to egui's defaults
 /// for glyphs these faces don't cover (CJK, emoji, symbols).
@@ -27,10 +26,6 @@ pub fn definitions() -> FontDefinitions {
         "jetbrains-mono".to_owned(),
         FontData::from_static(JETBRAINS_MONO_REGULAR),
     );
-    fonts.font_data.insert(
-        "jetbrains-mono-bold".to_owned(),
-        FontData::from_static(JETBRAINS_MONO_BOLD),
-    );
 
     // Inter first for proportional text; the bundled fallback chain
     // (Ubuntu, Noto, emoji) still covers anything Inter lacks.
@@ -40,15 +35,11 @@ pub fn definitions() -> FontDefinitions {
         .or_default()
         .insert(0, "inter".to_owned());
 
-    // Only JetBrains Mono + egui's bundled mono fallback: code/table text
-    // never falls back to a proportional face.
-    fonts.families.insert(
-        FontFamily::Monospace,
-        vec![
-            "jetbrains-mono".to_owned(),
-            "jetbrains-mono-bold".to_owned(),
-        ],
-    );
+    // Code and table text use JetBrains Mono. egui's font list is a glyph
+    // fallback chain, so a second weight with the same coverage adds nothing.
+    fonts
+        .families
+        .insert(FontFamily::Monospace, vec!["jetbrains-mono".to_owned()]);
 
     fonts
 }
