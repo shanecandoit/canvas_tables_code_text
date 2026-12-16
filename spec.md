@@ -1,85 +1,102 @@
+# Canvas Blocks: Technical Specification
 
-**Prompt Restatement and Assumptions**
+A local-first desktop application that combines a freeform 2D canvas, plain-text notes and executable data pipelines. Each block holds text, Starlark code or a table; has `(x, y)` coordinates, a size and a visibility flag; and moves between `Read` and `Edit` modes with explicit commits. Committed content is immutable and identified by a SHA-256 hash with a link to its parent revision. Layout, roles and wiring live in a human-readable YAML file. The same document can be shown as a spatial canvas or as a vertical, dependency-ordered flow, and supports specification by example: `have` tables, `want` tables and code that turns one into the other.
 
-You want a comprehensive technical specification for a local-first desktop application combining a freeform 2D spatial canvas (like Excalidraw), rich text notes (like OneNote), and executable data pipelines (like Jupyter). Each block holds text, Starlark code, or tabular data, has `(x, y)` coordinates, a bounding box, visibility state, `Read` or `Edit` modes with explicit user commits, and immutable persistence backed by UUIDs, SHA-256 content hashes, and parent links. The stack uses Rust, `egui` with crisp typography, `starlark-rust`, and `mlua` for application logic, saving immutable objects alongside a human-readable YAML canvas file, supporting both a spatial canvas and a vertical linear view, and enabling a workflow where domain users supply `"have"` and `"want"` tables for developers to connect with code.
+Status notes in this document: **(built)** means implemented, **(planned)** means tracked in [tasks.md](tasks.md). Where the design changed during implementation, this document describes the current design.
 
-Key design assumptions:
+Key design decisions:
 
-* The application compiles to a single native desktop binary (`eframe` / `egui`) with an embedded Lua 5.4 or Luau VM (`mlua`) managing UI state and interaction logic.
-* Every committed block is immutable and serialized using RFC 8785 `[[CanonicalJson]]` so identical data always produces an identical SHA-256 hash.
-* Each block carries both a persistent `uuid` (identifying the logical node on the canvas across edits) and a revision-specific `sha256` hash pointing to its `parent_sha256`.
-* Starlark execution runs hermetically on a background Rust worker thread pool so canvas panning and zooming remain locked at native refresh rates.
+* One native binary (`eframe` / `egui` 0.29) with an embedded Lua 5.4 VM (`mlua`, vendored) that owns the document and application logic.
+* Every committed payload is serialized with RFC 8785 `[[CanonicalJson]]`, so identical content always produces an identical SHA-256 hash, whatever the source formatting.
+* Each block has a persistent `uuid` (the logical block, stable across edits) and a revision `sha256` that links to its `parent_sha256`.
+* Starlark runs hermetically on background worker threads, so the UI thread never waits on evaluation or disk.
+* A workspace is a folder: `.canvas.yaml` plus `.objects/`. The app opens the folder it was launched from.
 
 ---
 
-## 1. System Architecture and `[[RustLuaHost]]` Split
+## 1. System Architecture and the `[[RustLuaHost]]` Split
 
-To keep rendering fast and application behavior easy to iterate on, the architecture splits responsibilities cleanly between Rust and Lua. Rust owns pixels, cryptography, file I/O, CSV/JSON parsing, and Starlark evaluation. Lua (`mlua`) owns the interactive state machine, tool modes, viewport math, hit testing, layout algorithms, and command dispatch.
+Rust owns pixels, cryptography, file I/O, CSV/JSON parsing, table typing and Starlark evaluation. Lua owns the document and every decision about it: blocks, drafts, camera, connections, the cycle check, the run queue, run status, and the text of every label, badge and hint. **Rule:** app logic goes in Lua wherever it can; Rust draws what Lua decided.
 
 ```
 +-------------------------------------------------------------------+
 |                        Desktop Window (eframe)                    |
 |  +-------------------------------------------------------------+  |
-|  |                 egui Immediate-Mode Renderer                |  |
-|  |   (High-DPI Font Atlas, Custom Canvas Painter, Widgets)     |  |
+|  |                egui views (view.rs, canvas.rs, flow.rs)     |  |
+|  |   draw a read-only render snapshot, emit typed Msg values   |  |
 |  +------------------------------^------------------------------+  |
-|                                 | Draw Lists & Input Events       |
+|            Msg batch per frame  |  snapshot (rebuilt on change)   |
 |  +------------------------------v------------------------------+  |
-|  |                  mlua Application State VM                  |  |
-|  |  - Viewport & Camera (pan, zoom, cull)                      |  |
-|  |  - Selection, Dragging, Box Resize, Arrow Wiring            |  |
-|  |  - Read / Edit Mode Buffers & Commit Gate                   |  |
-|  |  - Linear View Topological Layout Solver                    |  |
+|  |                   Lua 5.4 document (mlua)                   |  |
+|  |  - Blocks, drafts, camera, UI scale                         |  |
+|  |  - Connections, cycle check, run queue, run status          |  |
+|  |  - refresh_view: labels, badges, menus, hints, Have/Want    |  |
+|  |  - Flow ranks, example canvas, starter snippets             |  |
 |  +------------------------------^------------------------------+  |
-|                                 | Typed Host API (userdata/FFI)   |
+|            host API (store:commit, host.*) | run requests/results |
 |  +------------------------------v------------------------------+  |
-|  |                   Rust Core & Worker Pool                   |  |
-|  |  - Content-Addressed Store (SHA-256 + RFC 8785 JSON)        |  |
-|  |  - YAML Canvas Manifest Loader / Serializer                 |  |
-|  |  - CSV / JSON Table Normalizer & Diff Engine                |  |
-|  |  - starlark-rust Deterministic Execution Engine             |  |
+|  |                   Rust core and workers                     |  |
+|  |  - Canonical JSON + SHA-256, content-addressed store        |  |
+|  |  - Background object writer, debounced manifest writer      |  |
+|  |  - CSV / JSON import, table typing, table diff              |  |
+|  |  - starlark-rust worker pool with execution cache           |  |
+|  |  - Frame watchdog                                           |  |
 |  +-------------------------------------------------------------+  |
 +-------------------------------------------------------------------+
-
 ```
 
-### Typography and Rendering Pipeline (`egui`)
+### Message cycle (built)
 
-* Load high-legibility proportional fonts (such as Inter or IBM Plex Sans) for UI chrome and text blocks, paired with a monospace font (such as JetBrains Mono) for Starlark code and tabular cells.
-* Configure `egui::FontDefinitions` at startup with subpixel-aligned rasterization and dynamic `pixels_per_point` scaling so text stays sharp across standard and HiDPI monitors.
-* When zoomed out below a configurable threshold (for example, `zoom < 0.45`), switch block interiors to semantic level-of-detail cards showing only the block title, type badge, role (`HAVE`, `WANT`, `CODE`), and hash prefix to preserve frame times on large canvases.
+The app follows an Elm-style loop. Views emit typed `Msg` values; `App::update` sends each frame's messages to Lua in one batch; Lua updates the document, commits drafts through `store:commit` and queues runs; Rust drains the run queue, evaluates on workers and sends results back as messages. The render snapshot is rebuilt only after messages are applied or a run finishes; idle frames reuse it. Table edits are sent as cell, row and column messages rather than whole drafts.
+
+### Still decided in Rust (planned to move)
+
+Keyboard mapping (which key does what) and the minimum block size. Selection, tool modes and modal state should also move into Lua.
+
+### Typography and rendering
+
+* Bundled proportional fonts for UI and notes and a monospace font for code and table cells, loaded into `egui::FontDefinitions` (built). A test checks that every symbol the UI draws has a glyph.
+* The UI scale (67% to 200%) is owned by Lua and combined with the native display scale; egui's own keyboard zoom is off (built).
+* The toolbar and scale controls are drawn on a layer above the blocks (built).
+* Below a zoom threshold (for example `zoom < 0.45`), blocks render as compact cards with title, type, role and hash prefix (partly built: **Fit all** shows compact cards).
+
+### Responsiveness (built)
+
+A watchdog thread checks a heartbeat stamped at the start and end of each frame. Frames over 50 ms are logged with per-phase timings to stderr and `logs/watchdog.log`; a frame stuck for 2 s writes a report and exits with an error. Thresholds: `CANVAS_WATCHDOG_WARN_MS`, `CANVAS_WATCHDOG_STUCK_MS`.
 
 ---
 
 ## 2. Data Model, Immutability, and `[[ContentAddressedStorage]]`
 
-Every block on the canvas represents a visual frame pointing to an immutable content object. Separating spatial placement from content identity allows users to move, resize, or hide blocks without altering their cryptographic hashes.
+A block is a visual frame that points at an immutable content object. Layout (position, size, visibility) is not part of the content, so moving or resizing a block never changes its hash.
 
-### Dual Identity Model
+### Dual identity
 
-* `uuid`: A UUIDv7 assigned when a block is first placed on the canvas. Arrows and spatial layout entries reference this `uuid` so wiring remains intact when a user edits and commits a new version of a block.
-* `sha256`: A hex-encoded SHA-256 digest computed over the RFC 8785 `[[CanonicalJson]]` representation of the block's immutable payload (excluding `x`, `y`, `width`, `height`, and `hidden`).
-* `parent_sha256`: The `sha256` digest of the immediately preceding committed revision of that block (`null` for initial creation), forming an auditable Merkle lineage chain per block.
+* `uuid`: a UUIDv7 assigned when a block is created. Arrows and layout refer to it, so wiring survives edits.
+* `id`: a small integer shown in the UI (`Code #4`) and used in messages. Stored in `.canvas.yaml`; not part of content.
+* `sha256`: SHA-256 of the canonical JSON of the payload.
+* `parent_sha256`: the previous revision's hash (`null` for the first), forming a lineage chain per block.
 
-### Block Types and Canonical Payloads
+### Block kinds and payloads (built)
 
-| Block Type | Accepted Input Formats | Canonical Internal Representation |
+| Kind | Sources | Canonical payload |
 | --- | --- | --- |
-| `text` | UTF-8 Markdown / plain text | `{ "kind": "text", "parent_sha256": ..., "body": "..." }` |
-| `code` | Starlark (`.star`) source text | `{ "kind": "code", "parent_sha256": ..., "entry": "transform", "source": "..." }` |
-| `table` | CSV file, JSON array of objects, or JSON column map | `{ "kind": "table", "parent_sha256": ..., "columns": [...], "rows": [...] }` |
+| `text` | Typed text | `{ "body": "..." }` |
+| `code` | Typed Starlark | `{ "entry": "transform", "source": "..." }` |
+| `table` | Typed cells, CSV/TSV, JSON rows or column map, Starlark results | `{ "columns": [{ "name", "type" }], "rows": [[...]] }` |
 
-### Table Normalization and `[[CanonicalJson]]`
+### Table typing (built)
 
-When a user imports or pastes CSV or JSON data, Rust normalizes it before hashing:
+One set of rules, in `content.rs`, is used for typed tables, imported files and Starlark results, so equal tables hash equal wherever they came from:
 
-1. Extract ordered column names and infer or validate primitive cell types (`null`, `bool`, `int64`, `float64` normalized without `-0.0` or `NaN`, and UTF-8 `string`).
-2. Store rows as an array of arrays aligned to `columns` so key ordering never varies across rows.
-3. Serialize the object using RFC 8785 canonical rules (lexicographically sorted object keys, no insignificant whitespace, standard UTF-8 escaping) and compute `sha256`. Two tables imported from different CSV/JSON formatting styles that contain identical schema and values yield the exact same `sha256`.
+1. Each column gets one type from its non-empty cells: `bool`, `int`, `float` or `string`; empty cells are `null`.
+2. Text that only looks numeric because of formatting stays text (`007` stays `"007"`). Showing a typed table and committing it again gives the same hash.
+3. Floats are normalized (`-0.0` → `0`); `NaN` and `Infinity` are rejected.
+4. Rows are stored as arrays aligned to `columns`; column names must be unique.
 
-### Immutable Object File Schema
+### Object files (built)
 
-Each committed revision is written once to `.objects/sha256/<first-2-chars>/<full-sha256>.json` and opened read-only:
+Each revision is written once to `.objects/sha256/<first-2>/<rest>.json` through a temporary file and rename, then made read-only. Writes happen on a background writer thread; identical content is written once. Recently added objects are cached in memory (256 entries).
 
 ```json
 {
@@ -101,251 +118,209 @@ Each committed revision is written once to `.objects/sha256/<first-2-chars>/<ful
     ]
   }
 }
-
 ```
 
 ---
 
-## 3. Hybrid Persistence: CAS Objects and `[[YamlManifest]]`
+## 3. Hybrid Persistence: CAS Objects and the `[[YamlManifest]]`
 
-To make projects approachable for less technical teammates while preserving strict reproducibility, each workspace stores immutable block payloads in the object store and saves the canvas layout, wiring, and roles in a human-readable `.canvas.yaml` file.
-
-### Workspace Directory Layout
+### Workspace layout
 
 ```text
 project-folder/
-  order-reconciliation.canvas.yaml     # Human-editable layout, arrows, and head hashes
+  .canvas.yaml          # layout, roles, wiring, head hashes (human-readable)
   .objects/
     sha256/
       9f/
         9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08.json
-  exports/                             # Optional CSV/JSON snapshots for external tools
-
+  logs/watchdog.log
+  screenshots/          # File → Screenshot
+  exports/              # (planned) CSV/JSON snapshots for external tools
 ```
 
-### Annotated `.canvas.yaml` Specification
+### `.canvas.yaml` (built)
 
 ```yaml
 version: 1
-title: Order Reconciliation Pipeline
+title: Order Reconciliation
 viewport:
-  pan_x: 0.0
-  pan_y: 0.0
+  pan_x: 0                          # saved as whole numbers
+  pan_y: 0
   zoom: 1.0
-
 blocks:
-  - uuid: 019b24e8-7c10-7a2b-8f31-4e920a11c004
-    kind: table
-    role: have                         # have | want | derived | input | note
-    title: Raw Orders (Have)
-    head_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
-    x: 120
-    y: 140
-    width: 340
-    height: 220
-    hidden: false
-
-  - uuid: 019b24e8-8102-7d44-9c12-77a1b002e910
-    kind: code
-    role: transform
-    title: Calculate Line Totals
-    head_sha256: 4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a
-    x: 560
-    y: 160
-    width: 400
-    height: 240
-    hidden: false
-
-  - uuid: 019b24e8-89a0-7119-b301-19f44d82a311
-    kind: table
-    role: derived
-    title: Computed Totals
-    head_sha256: 7902699be42c8a8e46fbbb4501726517e86b22c56a189f7625a6da49081b2451
-    x: 1060
-    y: 100
-    width: 340
-    height: 200
-    hidden: false
-
-  - uuid: 019b24e8-90c4-7551-a882-60e12c94b722
-    kind: table
-    role: want
-    title: Expected Totals (Want)
-    head_sha256: 7902699be42c8a8e46fbbb4501726517e86b22c56a189f7625a6da49081b2451
-    x: 1060
-    y: 340
-    width: 340
-    height: 200
-    hidden: false
-
+- id: 1
+  uuid: 019b24e8-7c10-7a2b-8f31-4e920a11c004
+  kind: table
+  role: have                        # have | want | derived | input | note | transform
+  title: Orders
+  head_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+  x: 120
+  y: 140
+  width: 340
+  height: 220
+  hidden: false
+- id: 2
+  uuid: 019b24e8-8102-7d44-9c12-77a1b002e910
+  kind: code
+  role: transform
+  title: Line totals
+  head_sha256: 4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a
+  x: 560
+  y: 160
+  width: 400
+  height: 240
+  hidden: false
 arrows:
-  - id: arrow-1
-    from_uuid: 019b24e8-7c10-7a2b-8f31-4e920a11c004
-    to_uuid: 019b24e8-8102-7d44-9c12-77a1b002e910
-    binding: orders                    # Variable/key name passed into Starlark code
-
-  - id: arrow-2
-    from_uuid: 019b24e8-8102-7d44-9c12-77a1b002e910
-    to_uuid: 019b24e8-89a0-7119-b301-19f44d82a311
-    binding: result                    # Output key produced by Starlark code
-
+- id: arrow-1
+  from_uuid: 019b24e8-7c10-7a2b-8f31-4e920a11c004
+  to_uuid: 019b24e8-8102-7d44-9c12-77a1b002e910
+  binding: orders                   # inputs.orders in the Code block
 ```
 
-If a non-technical user opens the `.canvas.yaml` file in a text editor, they can inspect block titles, rearrange `(x, y)` coordinates, toggle `hidden: true`, or point a block to a freshly imported CSV without touching cryptographic internals.
+Default roles: `text` → `note`, `code` → `transform`, `table` → `input`. Runs create `derived` tables.
+
+* **Saving:** a debounced background writer saves atomically after each change, and only after the objects it points to are written, so the manifest never names a missing object.
+* **Loading:** checks version, unique IDs and UUIDs, hash format, finite geometry, positive sizes, arrow endpoints, and that each head object exists and has the block's kind. YAML syntax errors include line and column (built); semantic errors should name the line too (planned).
+* A user can edit titles, positions, roles or `hidden` in a text editor while the app is closed without touching hashes.
 
 ---
 
 ## 4. Editing Lifecycle and the `[[CommitGate]]`
 
-Blocks enforce a strict two-state interaction lifecycle managed in Lua so accidental keystrokes never corrupt downstream calculations or silently rewrite history.
+Blocks have two states, managed in Lua, so keystrokes never reach downstream calculations or rewrite history.
 
-### State Machine (`Read` vs. `Edit`)
-
-1. **Read Mode (Default)**
-* Displays the committed immutable object referenced by `head_sha256`.
-* Displays a subtle header badge showing the short hash (for example, `#9f86d08`), block role, and a history dropdown listing prior `parent_sha256` revisions.
-* Supports dragging, resizing, hiding, connecting arrows, and copying cells or text.
-
-
-2. **Edit Mode**
-* Triggered by double-clicking a block interior or pressing `Enter` while a block is selected.
-* Lua clones the current committed payload into an isolated `draft_buffer` and highlights the block border with an active editing accent.
-* Downstream execution does **not** trigger while a block remains in `Edit` mode.
-
-
-3. **Commit vs. Discard**
-* **Commit (`Ctrl+Enter` or `Commit` button)**: Lua sends `draft_buffer` and `current_head_sha256` to Rust. Rust canonicalizes the payload, sets `parent_sha256 = current_head_sha256`, computes the new `sha256`, persists the new immutable JSON file, updates `head_sha256` in memory and in `.canvas.yaml`, exits `Edit` mode, and marks connected downstream code blocks as stale.
-* **Discard (`Esc` or `Discard` button)**: Drops `draft_buffer` and returns cleanly to `Read` mode with zero disk writes.
-* **Time-Travel / Fork**: Selecting an older `parent_sha256` from a block's history menu updates `head_sha256` to that historical hash. Editing and committing from an older revision naturally creates a new branch whose `parent_sha256` points to that historical snapshot.
-
-
+1. **Read mode (default).** Shows the committed object at `head_sha256`. The header shows kind, id, role and an 8-character hash (`Code #4 · transform · 6c97f01f`) (built), plus a hide toggle and history menu (planned).
+2. **Edit mode.** Entered with the `✏` button (built), or double-click / `Enter` (planned). Lua copies the payload into a draft; the block gets a blue accent. Runs always use the committed source, never a draft.
+3. **Commit** (`Ctrl+Enter` or `✓`). Lua sends the draft and current head to Rust, which canonicalizes, hashes, links `parent_sha256` and queues the write; Lua updates `head_sha256`, leaves Edit mode and marks dependent runs out of date. Unchanged content writes nothing; a failed commit keeps the draft and says why (built).
+4. **Discard** (`Esc`). Drops the draft with no writes (built; a visible Discard button is planned).
+5. **History and branching** (planned). Choosing an older revision from the history menu sets `head_sha256` to it; committing from there starts a branch whose parent is that revision.
 
 ---
 
 ## 5. Dataflow Graph and `[[StarlarkRuntime]]` Execution
 
-Directed arrows turn the canvas into a deterministic dataflow graph where Starlark code transforms input tables into output tables.
+### Connections (built)
 
-### Connection Rules
+* **Table → Code:** an input. Its `binding` comes from the source table's title (`Orders` → `orders`), made unique per Code block with `_2`; untitled tables are `table_<id>`. Connected today through the Code block's **Inputs** menu; drag-to-connect ports are planned.
+* **Code → Table:** an output, created by runs. A Code block can feed several `derived` tables, one per output key.
+* **Text → any:** annotation only.
+* **No cycles:** Lua checks reachability before adding an arrow; tables computed from a Code block are greyed out in its Inputs menu.
 
-* **Table -> Code**: Valid data input. Each incoming arrow carries a `binding` identifier (defaulting to a slugified version of the source table's title, such as `raw_orders`).
-* **Code -> Table**: Valid data output. A Code block can feed one or more downstream `derived` Table blocks via named output bindings (`default` or named keys in a returned dictionary).
-* **Text -> Any Block**: Non-executing annotation edge used for documentation, requirements, or developer notes.
-* **Cycle Prevention**: Before Lua finalizes a new arrow connection, it runs a fast depth-first reachability check over the `uuid` graph and rejects edges that would introduce a cycle.
-
-### Hermetic Starlark Contract (`starlark-rust`)
-
-* Starlark executes with all filesystem, network, clock, and randomness globals disabled.
-* Input tables are injected into a read-only `inputs` struct (or passed directly as arguments to `def transform(inputs):`), where each table exposes `.columns`, `.rows`, `.row_count()`, and functional helpers like `.filter(fn)`, `.map(fn)`, `.group_by(col)`, and `.join(other, on)`.
-* A Code block returns either a single table value (when wired to one output table) or a dictionary mapping output binding names to table values (when wired to multiple output tables).
+### Starlark contract (built)
 
 ```python
-# Example Starlark block: Calculate Line Totals
 def transform(inputs):
     rows = []
-    for r in inputs.orders.rows:
-        total = round(r["qty"] * r["unit_price"], 2)
-        rows.append([r["sku"], r["qty"], r["unit_price"], total])
-    return table(
-        columns=["sku", "qty", "unit_price", "line_total"],
-        rows=rows,
-    )
-
+    for r in inputs.orders.rows:            # each row is a dict
+        rows.append([r["sku"], r["qty"], r["qty"] * r["unit_price"]])
+    return table(columns=["sku", "qty", "line_total"], rows=rows)
 ```
 
-### Deterministic Memoization and Output Commits
+* `inputs.<binding>` exposes `.columns` (names in order), `.rows` (list of dicts) and `.row_count()`.
+* `table(columns, rows)` builds a result; rows may be lists or dicts.
+* Return a table (output `result`) or a dict of tables (one output per key). Each output is typed with the same rules as user tables.
+* The user's source is evaluated first and `transform` is called from Rust, so error lines match the Code block (`transform.star:LINE:COL`).
+* **Sandbox:** no filesystem, network, clock or randomness. Recursion (direct, mutual, lambdas, nested functions), `while` and `load()` are rejected before running (`starlark_rules.rs`). Limits per run: 500,000 ticks, 64 MB heap, 64 call frames.
+* **Planned helpers:** table methods `filter`, `map`, `select`, `group_by`, `sort_by` and `join` (`inputs.orders.filter(fn)`), implemented without recursion and named so they do not clash with Starlark's list builtins.
 
-* Each Starlark execution computes a cache key: `exec_sha256 = sha256(code_sha256 + sorted((binding, input_table_sha256)))`.
-* When a Code block runs and produces an output table, Rust hashes the resulting canonical table. If that hash already exists in `.objects/sha256/`, it reuses the existing object without duplicating storage. Otherwise, it writes a new immutable table object whose `parent_sha256` points to the target output block's previous `head_sha256`, and updates the output block's `head_sha256`.
+### Execution and caching (built)
+
+* Inputs and code are read by hash on the worker thread, so only committed objects reach Starlark.
+* Cache key: `sha256(code_sha256 + sorted((binding, input_sha256)))`. A repeated run is served from the cache (`✓ cached`).
+* Each output is committed with `parent_sha256` set to its block's previous head. A key with no output block yet gets a new identity from the worker, and Lua places a derived block for it, so the first result is the block's first revision. Outputs a run no longer returns keep their rows, and the status warns about them.
+* Run status (written by Lua): not run yet, running…, `✓ done · 6 rows × 4 cols · 3 ms`, `✓ cached`, failed, out of date. A run becomes out of date when its code or an input is committed again, an input is added or removed, or an upstream result changes.
 
 ---
 
-## 6. Dual Projections: `[[SpatialCanvas]]` and `[[LinearView]]`
+## 6. Two Views: `[[SpatialCanvas]]` and `[[LinearView]]`
 
-Both views operate over the exact same in-memory Lua document model and `.canvas.yaml` file. Switching tabs never alters coordinates, hashes, or arrows.
+Both views read the same Lua document. Switching never changes coordinates, hashes or arrows.
 
 ```
-   SPATIAL CANVAS VIEW                          LINEAR VIEW
+   SPATIAL CANVAS                              FLOW (LINEAR VIEW)
 +-----------------------+              +-----------------------------+
-| [Have Table] ---+     |              | [Table: Raw Orders (Have)]  |
+| [Have Table] ---+     |              | [Table: Orders (have)]      |
 |                 v     |              +--------------+--------------+
-| [Text Note]  [Code]   |                             | (faint line)
+| [Text Note]  [Code]   |                             |
 |                 |     |              +--------------v--------------+
-| [Want Table] <--+     |              | [Code: Calculate Totals]    |
+| [Want Table]  [Derived]              | [Code: Line totals]         |
 +-----------------------+              +--------------+--------------+
-                                                      | (faint line)
+                                                      |
                                        +--------------v--------------+
-                                       | [Table: Computed Totals]    |
+                                       | [Table: Line totals]  ✓     |
                                        +-----------------------------+
-
 ```
 
-### Spatial Canvas View
+### Spatial canvas
 
-* Infinite 2D plane with smooth mouse-wheel zoom around cursor, middle-click or spacebar panning, optional dot-grid snapping, and 8-handle bounding-box resizing.
-* **Hiding Blocks**: Clicking a block's hide toggle sets `hidden: true` in the YAML manifest. Hidden blocks disappear from the main canvas (remaining accessible in a compact "Hidden Blocks" drawer in the sidebar), and arrows attached to hidden blocks render as subtle stub indicators on the visible neighbor so data lineage stays transparent.
+* Unbounded plane; blocks may cross `(0, 0)` (built).
+* Pan by dragging the origin handle, middle-drag, `Space` + drag or scrolling; **Fit all** and **Actual size**; faint edge arrows toward off-screen blocks; **Align** stacks blocks by creation order (built).
+* Planned: cursor-centred wheel zoom, snap to grid, marquee and `Shift+Click` selection, 8-handle resize, hiding with a drawer of hidden blocks and stub indicators for arrows to hidden blocks.
 
-### Linear View
+### Flow view (built)
 
-* Provides a focused, top-to-bottom notebook flow for reading pipelines sequentially without manual spatial arrangement.
-* **Topological Layering**: Lua computes longest-path topological depth (`rank`) for every visible block:
-1. Top tier (`rank 0`): Source input tables (`have` and standalone input tables).
-2. Middle tiers (`rank 1..N-1`): Starlark code blocks ordered by dependency depth (with adjacent explanatory `text` blocks grouped alongside the blocks they annotate).
-3. Bottom tier (`rank N`): Output `derived` tables and target `want` comparison tables.
-
-
-* Blocks are centered in a responsive single-column stream with full-width readable tables and code editors, linked by faint, low-contrast vertical Bezier lines (`1.5px` stroke at `20%` opacity) connecting output ports on upper cards to input ports on lower cards.
+* Lua computes longest-path ranks: sources first, Code blocks by dependency depth, then derived and want tables.
+* Centred, scrollable column of compact titled cards with status; connections in the gaps, longer ones routed through a side gutter; hover a connection to highlight its endpoints and binding.
+* Editing, commits and runs work in Flow.
+* Planned: notes placed next to the blocks they describe; an animated switch.
 
 ---
 
-## 7. Specification by Example: The `[[HaveWantContract]]`
+## 7. Specification by Example: the `[[HaveWantContract]]`
 
-The `[[HaveWantContract]]` turns the canvas into a collaborative handoff format between non-technical domain experts and developers.
+The contract turns a canvas into executable examples: tables that say what you have and what you want, and code that must turn one into the other exactly. It should feel like a test runner whose tests are tables. **Build it for one person playing both parts first**; sharing between a domain expert and a developer comes later.
 
-1. **Domain User Authoring**
-* A domain user creates a canvas, imports one or more CSV/JSON files marked with `role: have` (current data), and imports or edits one or more tables marked with `role: want` (desired output).
-* They place `text` blocks next to the tables explaining edge cases, business rules, or rounding expectations in plain language.
-* They commit all blocks and share the folder (or Git commit) with a developer.
+### Roles and exact matching (built)
 
+* `have` marks starting data; `want` marks the expected result; `derived` tables are produced by runs.
+* After every change, Lua's `refresh_view` compares hashes. A derived table whose `head_sha256` equals a want table's shows `✓ VERIFIED`, and so does the want table; hovering shows which table matches. An unmatched want table shows "no match yet".
+* Equal hashes mean the same columns in the same order, the same types and the same rows in the same order. `4` and `"4"` differ.
+* `table_diff.rs` already computes structured differences (missing or extra columns, type and order mismatches, row counts, cell `expected` vs `actual`), but the UI does not call it yet.
 
-2. **Developer Implementation**
-* The developer opens the `.canvas.yaml`, adds a `code` block, wires arrows from the `have` tables into the `code` block, and wires the `code` block's output to a `derived` table (or directly pairs a `derived` output block with a `want` block).
-* In `[[LinearView]]`, the developer sees `have` tables on top, their Starlark code in the middle, and both `derived` and `want` tables aligned at the bottom.
+### Design: roles on blocks, Examples as groups (planned)
 
+* **Roles stay per block.** A role says what one table means, so it is set with a picker in the header, never inferred from where the block sits. A table's meaning must not change because it was nudged.
+* **An Example frame groups one scenario:** its have tables, its want tables and its notes, in two lanes (Have | Want). Creating or dropping a table in a lane sets its role.
+* **Membership is stored, not computed from geometry.** `.canvas.yaml` gets an `examples` list with each Example's title, layout and member UUIDs. Dragging a block into or out of a frame changes membership with a visible cue; moving the frame moves its members. A lasso selection can be turned into an Example, but only creates it.
+* **Examples are test cases.** A Code block wired to Examples runs once per Example, binding each Example's have tables by title, so the same code runs on every case. Each Example shows its run's result in an "actual" slot next to its want table, compared with it. This gives explicit pairing, several cases per transform (`2 of 3 examples verified`) and a natural place for the diff.
+* **Nothing new is hashed.** Examples are layout and membership; deleting one can keep its tables.
 
-3. **Cryptographic Verification and Diffing**
-* Whenever the Starlark code commits and runs, Rust compares `derived.head_sha256` against `want.head_sha256`:
-* **Exact Match (`derived.sha256 == want.sha256`)**: The output block displays a green `VERIFIED` badge. Because both tables share identical canonical JSON, byte-for-byte equivalence is guaranteed.
-* **Mismatch (`derived.sha256 != want.sha256`)**: The UI displays a side-by-side or inline cell diff highlighting missing/extra columns, row count differences, and mismatched cell values (`expected` vs. `actual`).
+```yaml
+examples:                           # planned
+- id: example-1
+  title: Refunds are negative
+  x: 100
+  y: 900
+  width: 800
+  height: 300
+  members: [019b…c004, 019b…b722]  # have and want tables, notes
+  compare: exact                    # planned options: any row order, any column order, round floats
+```
 
+### The loop (planned)
 
+1. **Author:** create an Example, fill the have and want tables (start the want from the have's columns), add notes on rules and edge cases.
+2. **Scaffold:** generate a `transform` that returns the want's columns with `TODO` values.
+3. **Run:** one run per wired Example, in the worker pool, cached per Example.
+4. **See the gap:** a summary (`✗ 2 of 3 rows differ · missing column total`), red and green cell highlights, a side-by-side view, and type mismatches explained in words.
+5. **Fix and repeat** until every Example shows `✓`.
+6. **Keep it honest:** a pass becomes stale when a want, a have or the code changes; "Accept actual as want" commits a new want revision only after showing the diff and confirming; a headless `canvas verify <folder>` runs everything and exits non-zero on failure for CI.
 
+### Comparison options (planned)
 
+Exact match is the default. A want table may declare relaxations that are applied to both sides before hashing (ignore row order, ignore column order, round floats to N places); any relaxation is shown on the badge (`✓ VERIFIED · any row order`), so a pass never hides what it ignored.
+
+### Later, with sharing
+
+Hidden examples a domain expert keeps back; notes pinned to cells; who changed a want after it passed; exported reports for people without the app.
 
 ---
 
-## 8. Phased Implementation Roadmap
+## 8. Roadmap
 
-1. **Phase 1: Core Shell and Immutable Storage**
-* Set up the Rust workspace (`eframe`/`egui`, `mlua`, `sha2`, `serde_yaml`, `csv`, `serde_json`).
-* Implement RFC 8785 `[[CanonicalJson]]` serialization, SHA-256 object store read/write, and `.canvas.yaml` persistence.
-* Build the Lua document store and basic `[[SpatialCanvas]]` with pan/zoom, block creation, bounding-box resizing, hiding, and `Read`/`Edit` mode with the `[[CommitGate]]`.
+1. **Core shell and immutable storage.** Done: canonical JSON, CAS, manifest, Lua document, canvas, commit gate. Open: wheel zoom, resize handles, hiding.
+2. **Dataflow and Starlark.** Done: Inputs menu wiring, cycle checks, sandboxed workers, cache, multi-output, run status. Open: drag-to-connect ports, table helpers, cancel, draft preview.
+3. **Flow view and Have/Want.** Done: Flow view, roles, exact-hash `VERIFIED`, diff engine. Next: role picker, Example frames, per-Example runs, diff in the UI.
+4. **History and polish.** Done: file drop import, UI scale, example canvas. Open: history menu and branching, level-of-detail cards, shortcuts overlay and command palette, editor features (line numbers, highlighting, indentation keys).
 
-
-2. **Phase 2: Arrow Wiring and `[[StarlarkRuntime]]**`
-* Implement port-to-port Bezier arrow rendering and cycle detection in Lua.
-* Embed `starlark-rust` on a background thread pool with table value bindings (`inputs.<binding>`) and memoized output commits.
-
-
-3. **Phase 3: `[[LinearView]]` and `[[HaveWantContract]]**`
-* Add the topological rank solver and vertical linear renderer with faint connector lines.
-* Add `have` / `want` role badges, SHA-256 equivalence checks, and cell-level diff highlighting.
-
-
-4. **Phase 4: History Time-Travel and Polish**
-* Add per-block Merkle history inspection (`parent_sha256` chain traversal and branching).
-* Add CSV/JSON drag-and-drop import, level-of-detail zoom rendering, and keyboard-first navigation shortcuts.
-
-
-
-By anchoring immutable block revisions in `[[ContentAddressedStorage]]` via `[[CanonicalJson]]` while keeping spatial layout, `[[LinearView]]` projections, and `[[HaveWantContract]]` roles inside a readable `[[YamlManifest]]`, this design pairs deterministic `[[StarlarkRuntime]]` execution with a fast `[[RustLuaHost]]` interface that serves both non-technical domain authors and systems-minded developers.
+Immutable revisions in `[[ContentAddressedStorage]]` via `[[CanonicalJson]]`, layout and roles in a readable `[[YamlManifest]]`, deterministic `[[StarlarkRuntime]]` runs and a Lua-owned document behind a thin `[[RustLuaHost]]` give one workflow from "here is what I have and want" to code that is verified against it exactly.

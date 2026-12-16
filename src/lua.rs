@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::app::{BlockContent, LuaDocument, Msg, RenderSnapshot};
+use crate::app::{BlockContent, DemoStep, LuaDocument, Msg, RenderSnapshot};
 use crate::canonical::Sha256Hash;
 use crate::cas::BlockKind;
 use crate::content::{content_from_payload, payload_from_content};
@@ -97,10 +97,6 @@ impl LuaStateEngine {
             lua.create_function(|_, text: String| Ok(crate::graph::sanitize_binding(&text)))?,
         )?;
         lua.globals().set("host", host)?;
-        let manifest = CanvasManifest::new("Untitled".to_owned());
-        lua.globals()
-            .set("manifest", lua.create_userdata(manifest)?)?;
-
         lua.load(LUA_APP_SCRIPT).set_name("@lua/app.lua").exec()?;
         let options = lua.create_table()?;
         options.set("example", start == Start::Example)?;
@@ -138,6 +134,27 @@ impl LuaStateEngine {
         Ok(RenderSnapshot::from_lua_document(document))
     }
 
+    /// Read the scripted `--demo` steps from `lua/demo.lua`.
+    pub fn demo_scenario(&self) -> LuaResult<Vec<DemoStep>> {
+        let require: Function = self.lua.globals().get("require")?;
+        let module: Table = require.call("demo")?;
+        let scenario: DemoScenario = self.lua.from_value_with(Value::Table(module), FROM_LUA)?;
+        let mut steps: Vec<DemoStep> = scenario
+            .steps
+            .into_iter()
+            .map(|step| DemoStep {
+                at_ms: step.at_ms,
+                messages: step
+                    .messages
+                    .into_iter()
+                    .map(DemoMessage::into_msg)
+                    .collect(),
+            })
+            .collect();
+        steps.sort_by_key(|step| step.at_ms);
+        Ok(steps)
+    }
+
     pub fn workspace_manifest(&self) -> LuaResult<CanvasManifest> {
         let export: Function = self.lua.globals().get("workspace_manifest")?;
         self.lua.from_value_with(export.call(())?, FROM_LUA)
@@ -169,6 +186,82 @@ impl LuaStateEngine {
         }
         let restore: Function = self.lua.globals().get("restore_workspace")?;
         restore.call::<()>(saved)
+    }
+}
+
+#[derive(Deserialize)]
+struct DemoScenario {
+    steps: Vec<DemoStepSpec>,
+}
+
+#[derive(Deserialize)]
+struct DemoStepSpec {
+    at_ms: u64,
+    messages: Vec<DemoMessage>,
+}
+
+/// The messages a demo step may send, written in `lua/demo.lua` with the
+/// same `type` names app.lua receives.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum DemoMessage {
+    LoadExample,
+    NewCanvas,
+    AlignBlocks,
+    SetFlowMode {
+        enabled: bool,
+    },
+    RunCode {
+        id: u64,
+    },
+    BeginEdit {
+        id: u64,
+    },
+    CommitEdit {
+        id: u64,
+    },
+    DiscardEdit {
+        id: u64,
+    },
+    /// Replace a Code block's draft with `source`.
+    SetDraft {
+        id: u64,
+        source: String,
+    },
+    ScaleUi {
+        step: i32,
+    },
+    FitAll {
+        width: f32,
+        height: f32,
+    },
+    ActualSize {
+        width: f32,
+        height: f32,
+    },
+    Screenshot,
+}
+
+impl DemoMessage {
+    fn into_msg(self) -> Msg {
+        match self {
+            Self::LoadExample => Msg::LoadExample,
+            Self::NewCanvas => Msg::NewCanvas,
+            Self::AlignBlocks => Msg::AlignBlocks,
+            Self::SetFlowMode { enabled } => Msg::SetFlowMode(enabled),
+            Self::RunCode { id } => Msg::RunCode(id),
+            Self::BeginEdit { id } => Msg::BeginEdit(id),
+            Self::CommitEdit { id } => Msg::CommitEdit(id),
+            Self::DiscardEdit { id } => Msg::DiscardEdit(id),
+            Self::SetDraft { id, source } => Msg::SetDraft {
+                id,
+                content: BlockContent::Code(source),
+            },
+            Self::ScaleUi { step } => Msg::ScaleUi(step),
+            Self::FitAll { width, height } => Msg::FitAll { width, height },
+            Self::ActualSize { width, height } => Msg::ActualSize { width, height },
+            Self::Screenshot => Msg::TakeScreenshot,
+        }
     }
 }
 
@@ -391,8 +484,9 @@ fn content_value(lua: &Lua, content: &BlockContent) -> LuaResult<Table> {
 /// Lua source is stored separately and embedded into the binary at compile time.
 const LUA_APP_SCRIPT: &str = include_str!("../lua/app.lua");
 /// Modules `app.lua` loads with `require`.
-const LUA_MODULES: [(&str, &str); 4] = [
+const LUA_MODULES: [(&str, &str); 5] = [
     ("example", include_str!("../lua/example.lua")),
+    ("demo", include_str!("../lua/demo.lua")),
     ("snippets", include_str!("../lua/snippets.lua")),
     ("blocks", include_str!("../lua/blocks.lua")),
     ("dataflow", include_str!("../lua/dataflow.lua")),

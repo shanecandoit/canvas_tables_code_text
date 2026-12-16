@@ -36,12 +36,15 @@ Done: UUIDv7 block IDs; RFC 8785 serializer with float normalization (`-0.0` →
 Done: sharded `.objects/sha256/` layout; atomic, read-only, deduplicated writes on a background writer thread that finishes before exit; full object envelope (`schema_version`, `uuid`, `sha256`, `parent_sha256`, `kind`, `created_at`, `payload`); 256-object cache; float cells round-trip despite serde_json's `arbitrary_precision`.
 1. [ ] Implement `parent_sha256` chain traversal queries so the UI can reconstruct the complete revision lineage of any block.
 2. [ ] Switch the object cache to true LRU if evictions show up in profiles.
+3. [ ] Add a `gc` command that lists objects no block's history reaches (deleted blocks leave their objects behind) and removes them only after confirmation. Keep everything reachable through `parent_sha256`.
 
 
 * Human-Readable [[YamlManifest]] Serializer
 Done: `.canvas.yaml` schema (viewport, blocks with role and layout, arrows with bindings), saved atomically on a debounced background writer after objects are flushed, and restored on reopening; layout coordinates saved as whole numbers.
 1. [ ] Add schema validation and helpful line-number diagnostics when loading `.canvas.yaml` files edited manually by users in external text editors. (Done: version, IDs, hashes, geometry, arrow references and object kind checks; YAML syntax errors include locations. Open: locations for semantic errors.)
 2. [ ] Support workspace export helpers that write snapshot CSV or JSON files into an optional `exports/` folder for external tools.
+3. [ ] Add the `examples` list (title, layout, member UUIDs, comparison options) to the schema and validation, as sketched in `spec.md` §7. Needed by [[HaveWantContract]] task 1.
+4. [ ] Detect `.canvas.yaml` changed on disk while the app is open (by Git or an editor) and offer to reload instead of overwriting it on the next save.
 
 
 * Tabular Ingestion and Normalization Pipeline
@@ -98,6 +101,32 @@ Done: monospace, top-left, unwrapped code; footer with **▶ Run**, **Inputs** m
 Done: longest-path rank solver in Lua; centered, scrollable Flow view with compact cards, vertical connections and a side gutter for long ones; editing, commit and runs work in Flow without moving saved coordinates.
 1. [ ] Animate the Canvas / Flow toggle. (The toggle works over the same document; the switch is instant.)
 2. [ ] Group `text` annotation blocks directly adjacent to the blocks they document inside the vertical flow.
+
+
+* [[FlowNotebook]] and Progressive Disclosure
+Make Flow feel like a notebook: read a short explanation, inspect inputs, run code, and see its results nearby. Keep Canvas and Flow as views of the same Lua-owned document; the dependency graph, committed revisions and explicit `inputs` remain authoritative. Display order must not introduce a shared mutable notebook kernel or silently change what code reads. Build the first four tasks as a usable slice before adding more controls.
+
+Core reading and running:
+1. [ ] Project the existing blocks into notebook sections in dependency order: input tables and notes, a Code cell, then its derived outputs. Keep independent branches recognizable. A shared input or output still has one underlying block; references elsewhere jump to it rather than creating another editable copy. Define a stable fallback for unconnected blocks.
+2. [ ] Give each Code cell a clear title, one prominent **Run** action, and a concise status (not run, running, done, stale or failed). Put less frequent actions such as snippets, delete and history in an accessible menu; always leave Edit/Commit/Discard discoverable when relevant.
+3. [ ] Show each output immediately after its producing Code cell, with its binding name, row/column count and run status. Keep multiple named outputs distinct. A failed or stale run must remain visible and must not present older results as current; allow the user to expand the error and jump to its source line (see CodeBlock task 2).
+4. [ ] Show connected inputs as short, labelled chips with a way to inspect or jump to the source. Explain an empty input list without implying that inputs are required. Keep bindings explicit and show where a shared input comes from.
+
+Keep the page calm:
+5. [ ] Show a bounded table preview and row/column counts by default, with **Show all** or an equivalent way to inspect the full table. Virtualize long tables; collapsing or expanding a preview must not change its data or hide a failing status.
+6. [ ] Let users collapse and expand notes, code, inputs and outputs independently. Start with sensible defaults: show the next action and a small result preview, and expand errors automatically. Preserve the user's choices while switching views; store any persistent view preferences separately from content revisions.
+7. [ ] Draw connections only when they help explain the current selection: default to input/output labels and unobtrusive connectors, and reveal a block's upstream and downstream paths on focus or hover. Long or crossing connections must not cover cell content; labels and destinations remain available by keyboard and screen reader.
+8. [ ] Add a compact outline of sections and a jump-to-block action for long flows. Keep search and filters optional, show when a filter is active, and make it clear when a failing or stale item is outside the current filter.
+
+Editing and safety:
+9. [ ] Keep editing, drafts and commits on the same blocks used by Canvas. Switching views or collapsing a cell must preserve its draft and focus context; **Discard** restores committed content. Running a draft requires the existing explicit commit-and-run action, and switching views must not move the saved canvas positions.
+10. [ ] Provide a way to add a note, table or Code cell at the current location in Flow without implying a dependency that has not been connected. Make connection and role choices explicit; deletion uses the existing confirmation and undo behavior.
+11. [ ] Make notebook actions keyboard- and screen-reader-accessible, with visible focus, meaningful cell names and status announcements. Reuse the shared keymap (UiFriendliness task 17); editing a text field must not trigger page-level shortcuts.
+12. [ ] Once Example frames exist (Have/Want tasks 1–6), group each case's have, want, actual and verification status in Flow using the stored membership and pairing. Surface mismatches and a path to the diff without inferring a pairing from layout or equal hashes.
+
+Validation:
+13. [ ] Add tests for branching, shared inputs, multiple outputs, unconnected blocks and Examples, including edits and runs across Canvas/Flow switches. Check that no block is duplicated, no saved position or dependency changes, and drafts and stale/error states remain correct.
+14. [ ] Test long notebooks and 10,000-row tables for bounded rendering and responsiveness, using the existing stress-test budget. Add screenshot and keyboard tests at narrow and wide window sizes and at 67%, 100% and 200% UI scale; include a first-use walkthrough and an error state to check that the essential next action is obvious.
 
 
 * Verification and [[HaveWantContract]] Diff Engine
@@ -167,7 +196,7 @@ First run and discoverability (product):
 16. [ ] Add Help → User guide (opens `user-guide.html`) and Help → Shortcuts, and link each starter snippet and Starlark rule error to the matching guide section.
 
 Consistency and safety (engineering):
-17. [ ] Keep one keymap table in Lua that drives key handling, the shortcuts overlay, tooltips and the command palette, so a shortcut cannot work in one place and be documented differently in another. Shortcuts must not fire while a text field has focus.
+17. [ ] Keep one keymap table in Lua that drives key handling, the shortcuts overlay, tooltips and the command palette, so a shortcut cannot work in one place and be documented differently in another. Shortcuts must not fire while a text field has focus. Use the platform's command key consistently: today commit and run use `Ctrl` on macOS while undo uses `Cmd`.
 18. [ ] Move colors, spacing, corner radii and font sizes into one theme module instead of literals spread through `canvas.rs`, `flow.rs` and `view.rs`. Add a test that every text and badge color meets WCAG AA contrast against its background.
 19. [ ] Protect unfinished work: warn before closing the window, starting a new canvas or loading the example while drafts are uncommitted, and save drafts to a sidecar file so they can be recovered after a crash. Drafts are never committed by recovery.
 20. [ ] Show the canvas title, workspace folder and a saving / saved marker in the window title, and report a failed save in the status area until it succeeds.
@@ -175,6 +204,11 @@ Consistency and safety (engineering):
 22. [ ] Explain errors in plain words with a suggested fix where one is known: an unknown column names the closest match ("did you mean `unit_price`?"), and a recursion or `while` rejection points to the snippet that does the same with a `for` loop.
 23. [ ] Add a "Run all out of date" toolbar action that runs stale Code blocks in dependency order, and show a count of stale blocks on it.
 24. [ ] Add `Ctrl+D` to duplicate a block (new UUID, same head hash, offset by one grid step) and `Ctrl+C` / `Ctrl+V` for blocks within a canvas.
+
+Workspaces and documentation:
+28. [ ] Open any folder as a workspace: a folder argument (`canvas_tables_code_text <folder>`), File → Open folder…, and a recent-folders list. Today the app always uses the directory it was launched from.
+29. [ ] Show a short welcome on first launch in an empty folder: open the example, start blank, or open another folder.
+30. [ ] Keep `README.md`, `spec.md` and `user-guide.html` in step with features: the README shortcut table should come from the keymap (task 17), and `user-guide.html` needs a Have/Want chapter once Example frames land.
 
 Accessibility and quality gates:
 25. [ ] Make blocks reachable by keyboard: `Tab` moves focus between blocks in dependency order with a visible focus ring, `Enter` edits, `Delete` deletes after confirmation. Turn on egui's AccessKit support so screen readers get block titles, roles and status.

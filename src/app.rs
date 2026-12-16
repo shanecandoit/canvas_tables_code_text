@@ -257,6 +257,7 @@ pub(crate) struct LuaCamera {
 }
 
 /// UI events that the Lua reducer applies to its document model.
+#[derive(Clone)]
 pub enum Msg {
     AddBlock(BlockKind),
     ImportTable {
@@ -462,11 +463,19 @@ pub struct App {
     imports_tx: std::sync::mpsc::Sender<ImportResult>,
     imports_rx: std::sync::mpsc::Receiver<ImportResult>,
     imports_pending: usize,
+    /// PNG encoding is slow (seconds for a HiDPI window in a debug build),
+    /// so screenshots are saved on a background thread.
+    screenshots_tx: std::sync::mpsc::Sender<io::Result<PathBuf>>,
+    screenshots_rx: std::sync::mpsc::Receiver<io::Result<PathBuf>>,
+    screenshots_pending: usize,
     watchdog: crate::watchdog::Watchdog,
     last_messages: Vec<&'static str>,
     confirmation: Option<Confirmation>,
     document_generation: u64,
     snapshot_revision: u64,
+    demo_steps: Vec<DemoStep>,
+    demo_next: usize,
+    demo_start: std::time::Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -476,16 +485,45 @@ enum Confirmation {
     LoadExample,
 }
 
+/// One step of a scripted `--demo` scenario; see `lua/demo.lua`.
+#[derive(Clone)]
+pub struct DemoStep {
+    /// Milliseconds after the app opened when the step's messages apply.
+    pub at_ms: u64,
+    /// Messages injected through the same pipeline as real UI events.
+    pub messages: Vec<Msg>,
+}
+
+/// Grace period after the last demo step before the window closes.
+const DEMO_TAIL_MS: u64 = 2000;
+
 type ImportResult = (u64, String, Pos2, Result<TableData, String>);
 
 impl App {
     /// Open the workspace in the current folder (`.objects/` lives there),
-    /// starting from the example canvas.
+    /// starting from the example canvas. With `--demo`, the scripted steps
+    /// from `lua/demo.lua` drive the app and it closes when they finish.
+    /// The demo uses a fresh temporary folder, so it never changes the
+    /// canvas in the current folder; screenshots still go to `screenshots/`.
     pub fn new() -> Result<Self, String> {
-        let workspace = Workspace::open(".", Start::Example)?;
+        let demo = std::env::args().any(|arg| arg == "--demo");
+        let workspace = if demo {
+            let root = std::env::temp_dir().join(format!("canvas-demo-{}", uuid::Uuid::now_v7()));
+            std::fs::create_dir_all(&root)
+                .map_err(|error| format!("could not create {}: {error}", root.display()))?;
+            Workspace::open(&root, Start::Example)?
+        } else {
+            Workspace::open(".", Start::Example)?
+        };
+        let demo_steps = if demo {
+            workspace.demo_scenario()?
+        } else {
+            Vec::new()
+        };
         let snapshot = workspace.snapshot()?;
         let snapshot_revision = workspace.revision();
         let (imports_tx, imports_rx) = std::sync::mpsc::channel();
+        let (screenshots_tx, screenshots_rx) = std::sync::mpsc::channel();
         Ok(Self {
             snapshot,
             workspace,
@@ -493,12 +531,71 @@ impl App {
             imports_tx,
             imports_rx,
             imports_pending: 0,
+            screenshots_tx,
+            screenshots_rx,
+            screenshots_pending: 0,
             watchdog: crate::watchdog::Watchdog::new(),
             last_messages: Vec::new(),
             confirmation: None,
             document_generation: 0,
             snapshot_revision,
+            demo_steps,
+            demo_next: 0,
+            demo_start: std::time::Instant::now(),
         })
+    }
+}
+
+impl App {
+    /// Apply the demo steps that are due, and close the window once the
+    /// last one has had time to finish. Does nothing outside `--demo`.
+    fn apply_demo_step(&mut self, ctx: &egui::Context) {
+        if self.demo_steps.is_empty() {
+            return;
+        }
+        let elapsed = self.demo_start.elapsed().as_millis() as u64;
+        let mut messages = Vec::new();
+        while let Some(step) = self.demo_steps.get(self.demo_next) {
+            if step.at_ms > elapsed {
+                break;
+            }
+            messages.extend(step.messages.iter().cloned());
+            self.demo_next += 1;
+        }
+        let mut state_messages = Vec::new();
+        for message in messages {
+            match message {
+                Msg::TakeScreenshot => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot),
+                Msg::NewCanvas | Msg::LoadExample => {
+                    self.document_generation += 1;
+                    state_messages.push(message);
+                }
+                _ => state_messages.push(message),
+            }
+        }
+        if !state_messages.is_empty() {
+            self.last_messages = state_messages.iter().map(Msg::name).collect();
+            if let Err(error) = self.workspace.apply(&state_messages) {
+                self.status_message = format!("Demo step failed: {error}");
+            }
+        }
+        // The last step's `at_ms`; steps are sorted when loaded.
+        let end = self.demo_steps.last().map_or(0, |step| step.at_ms) + DEMO_TAIL_MS;
+        if self.demo_next >= self.demo_steps.len()
+            && elapsed >= end
+            && self.screenshots_pending == 0
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            // Keep frames coming so the steps advance without user input.
+            let next = self
+                .demo_steps
+                .get(self.demo_next)
+                .map_or(end, |step| step.at_ms);
+            ctx.request_repaint_after(std::time::Duration::from_millis(
+                next.saturating_sub(elapsed).clamp(16, 250),
+            ));
+        }
     }
 }
 
@@ -517,6 +614,7 @@ impl eframe::App for App {
         self.watchdog.update(&frame_info);
         let mut phase_start = std::time::Instant::now();
         let mut msgs = Vec::new();
+        self.apply_demo_step(ctx);
         let canvas_rect = view::render(ctx, &self.snapshot, &self.status_message, &mut msgs);
         let (files, pointer) =
             ctx.input(|input| (input.raw.dropped_files.clone(), input.pointer.hover_pos()));
@@ -671,7 +769,15 @@ impl eframe::App for App {
                 .collect::<Vec<_>>()
         });
         for screenshot in screenshots {
-            match save_screenshot(screenshot.as_ref()) {
+            let sender = self.screenshots_tx.clone();
+            self.screenshots_pending += 1;
+            std::thread::spawn(move || {
+                let _ = sender.send(save_screenshot(screenshot.as_ref()));
+            });
+        }
+        while let Ok(saved) = self.screenshots_rx.try_recv() {
+            self.screenshots_pending -= 1;
+            match saved {
                 Ok(path) => {
                     self.status_message = format!("Saved {}", path.display());
                 }
@@ -679,6 +785,9 @@ impl eframe::App for App {
                     self.status_message = format!("Screenshot failed: {error}");
                 }
             }
+        }
+        if self.screenshots_pending > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         self.watchdog.finish(frame_start, &frame_info);
     }

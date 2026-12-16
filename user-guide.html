@@ -136,6 +136,7 @@
   <a href="#tour">The example canvas</a>
   <a href="#blocks">The three block types</a>
   <a href="#navigate">Moving &amp; panning</a>
+  <a href="#views">Two views</a>
   <a href="#editing">Editing &amp; commits</a>
   <a href="#tables">Working with tables</a>
   <a href="#running">Running code</a>
@@ -209,10 +210,33 @@
   current view. Follow one, or pan back to the origin.</p>
   <h3>Resize</h3>
   <p>Drag the diagonal grip at a block’s bottom-right corner.</p>
+  <h3>Delete a block</h3>
+  <p>Click the <strong>×</strong> button on the block’s title bar; the app asks
+  you to confirm. An accidental deletion can be restored with <kbd>Ctrl</kbd>+<kbd>Z</kbd>
+  or the toolbar’s <strong>Undo delete</strong> button (current session).</p>
+</section>
+
+<section id="views">
+  <h2>5. Two views: Canvas and Flow</h2>
+  <p>The toolbar above the blocks has a <strong>Canvas | Flow</strong> toggle. Both
+  views show the same document, and editing, committing and running work in either —
+  switching views never moves your saved layout.</p>
+  <ul>
+    <li><strong>Canvas</strong> is the free-form spatial workspace: place blocks
+        anywhere, wire them with arrows, and arrange notes around your data.</li>
+    <li><strong>Flow</strong> orders blocks by dependency — sources above the Code
+        blocks that transform them, results below — so you can read the data flow
+        top to bottom like a pipeline. Long arrows get a side gutter so they never
+        cross block titles.</li>
+  </ul>
+  <p>Other toolbar actions: <strong>Align</strong> stacks all blocks by creation
+  order with one grid gap (Canvas view), <strong>Fit all</strong> zooms the view to
+  show every block, <strong>Actual size</strong> returns blocks to full size, and
+  <strong>Screenshot</strong> saves a PNG to <code>screenshots/</code>.</p>
 </section>
 
 <section id="editing">
-  <h2>5. Editing blocks and immutable commits</h2>
+  <h2>6. Editing blocks and immutable commits</h2>
   <p>Blocks are edited through an explicit two-step lifecycle so stray keystrokes
   can never corrupt your data:</p>
   <ol>
@@ -228,7 +252,7 @@
 </section>
 
 <section id="tables">
-  <h2>6. Working with tables</h2>
+  <h2>7. Working with tables</h2>
   <h3>Importing data</h3>
   <p>Drag a <strong>.csv</strong>, <strong>.tsv</strong>, or <strong>.json</strong> file
   from Finder onto the canvas. A table block appears at the drop location, titled after
@@ -247,7 +271,7 @@
 </section>
 
 <section id="running">
-  <h2>7. Running code blocks</h2>
+  <h2>8. Running code blocks</h2>
   <p>Every Code block defines one function:</p>
   <pre><code>def transform(inputs):
     return table(columns=["a", "b"], rows=[[1, 2]])</code></pre>
@@ -277,7 +301,7 @@
 </section>
 
 <section id="verify">
-  <h2>8. Have / Want verification</h2>
+  <h2>9. Have / Want verification</h2>
   <p>A common workflow: you have messy data (“have”), you write code to transform it,
   and someone supplies the expected result (“want”). Because tables are content-hashed,
   the app can compare them exactly.</p>
@@ -287,12 +311,13 @@
 </section>
 
 <section id="shortcuts">
-  <h2>9. Keyboard shortcuts</h2>
+  <h2>10. Keyboard shortcuts</h2>
   <table>
     <tr><th>Shortcut</th><th>Action</th></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Commit the block being edited</td></tr>
     <tr><td><kbd>Esc</kbd></td><td>Discard the draft, keep the committed version</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Commit a Code block and run it</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Undo the last block deletion (current session)</td></tr>
     <tr><td><kbd>Space</kbd> + drag</td><td>Pan the canvas</td></tr>
     <tr><td><kbd>Ctrl</kbd>+<kbd>=</kbd> / <kbd>Ctrl</kbd>+<kbd>-</kbd> / <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>UI size up / down / reset (also the − 100% + control, bottom right)</td></tr>
   </table>
@@ -302,7 +327,7 @@
 </section>
 
 <section id="saving">
-  <h2>10. Saving &amp; your files</h2>
+  <h2>11. Saving &amp; your files</h2>
   <p>Saving is continuous and automatic — there is no Save button.</p>
   <table>
     <tr><th>File / folder</th><th>What it is</th></tr>
@@ -317,7 +342,7 @@
 </section>
 
 <section id="troubleshooting">
-  <h2>11. Troubleshooting &amp; tips</h2>
+  <h2>12. Troubleshooting &amp; tips</h2>
   <ul>
     <li><strong>A Code block says “out of date.”</strong> One of its input tables changed
         since the last run. Open the block and run it again.</li>

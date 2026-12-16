@@ -179,6 +179,13 @@ impl Workspace {
         self.dispatch_runs()
     }
 
+    /// The scripted `--demo` steps from `lua/demo.lua`.
+    pub fn demo_scenario(&self) -> Result<Vec<crate::app::DemoStep>, String> {
+        self.lua
+            .demo_scenario()
+            .map_err(|error| format!("could not load lua/demo.lua: {error}"))
+    }
+
     /// Apply runs that have finished. Never blocks.
     pub fn poll(&mut self) -> Result<(), String> {
         let mut finished = Vec::new();
@@ -985,6 +992,28 @@ mod tests {
         harness.commit(exercise.id, BlockContent::Code(fixed));
         harness.run(exercise.id);
         assert_eq!(harness.run_state(exercise.id).status, RunStatus::Ok);
+    }
+
+    /// `lua/demo.lua` loads, its block IDs name the example blocks it means,
+    /// and playing it without a window ends with the exercise fixed.
+    #[test]
+    fn the_demo_scenario_plays_on_the_example() {
+        let mut harness = Harness::open(Start::Example);
+        let steps = harness.workspace.demo_scenario().unwrap();
+        assert!(!steps.is_empty());
+        assert!(steps.windows(2).all(|pair| pair[0].at_ms <= pair[1].at_ms));
+        let exercise = harness.titled("Exercise: fix me").id;
+        for step in steps {
+            let messages: Vec<Msg> = step
+                .messages
+                .into_iter()
+                .filter(|message| !matches!(message, Msg::TakeScreenshot))
+                .collect();
+            harness.apply(messages);
+            harness.workspace.wait_for_runs(WAIT).unwrap();
+        }
+        assert_eq!(harness.run_state(exercise).status, RunStatus::Ok);
+        assert!(!harness.snapshot().flow_mode);
     }
 
     /// Every starter runs as inserted, on number-and-text tables and on
