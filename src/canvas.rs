@@ -29,6 +29,21 @@ const ERROR_PANEL_HEIGHT: f32 = 84.0;
 const INPUT_STRIP_LINE: f32 = 17.0;
 
 /// The color for a status tone chosen by Lua.
+/// The coloured left edge that says what a block is, without a word.
+pub(crate) fn role_color(block: &CanvasBlock) -> Color32 {
+    if block.edit_mode {
+        return Color32::from_rgb(120, 180, 255);
+    }
+    match (block.kind, &block.role) {
+        (BlockKind::Text, _) => Color32::from_gray(120),
+        (BlockKind::Code, _) => Color32::from_rgb(230, 180, 80),
+        (BlockKind::Table, crate::manifest::BlockRole::Have) => Color32::from_rgb(120, 160, 210),
+        (BlockKind::Table, crate::manifest::BlockRole::Want) => Color32::from_rgb(110, 190, 140),
+        (BlockKind::Table, crate::manifest::BlockRole::Derived) => Color32::from_rgb(170, 140, 210),
+        (BlockKind::Table, _) => Color32::from_gray(110),
+    }
+}
+
 fn tone_color(tone: Tone) -> Color32 {
     match tone {
         Tone::Muted => Color32::from_gray(140),
@@ -184,6 +199,10 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
             continue;
         }
 
+        let hovered = ui
+            .ctx()
+            .pointer_hover_pos()
+            .is_some_and(|p| Rect::from_min_size(screen_pos, screen_size).contains(p));
         egui::Area::new(egui::Id::new(format!("block-{}", b.id)))
             .fixed_pos(screen_pos)
             .constrain(false)
@@ -194,7 +213,7 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                 } else {
                     Color32::from_gray(110)
                 };
-                egui::Frame::none()
+                let card = egui::Frame::none()
                     .fill(Color32::from_gray(38))
                     .stroke(Stroke::new(1.0_f32, frame_color))
                     .inner_margin(egui::Margin::same(8.0))
@@ -209,27 +228,35 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
 
                         // Title bar with drag handle and block type.
                         ui.horizontal(|ui| {
-                            let buttons_width = if b.role_choices.is_empty() {
-                                64.0
-                            } else {
-                                128.0
-                            };
+                            // Calm header: the grip, the role word and the two
+                            // buttons only show in technical mode or on hover
+                            // (editing keeps its buttons so Commit is reachable).
+                            let show_controls = hovered || b.edit_mode;
+                            let show_role = !b.role_choices.is_empty() && model.technical;
+                            let buttons_width = if show_role { 128.0 } else { 64.0 };
                             let header_width = (content_size.x - buttons_width).max(0.0);
                             let (header_rect, response) = ui
                                 .allocate_exact_size(Vec2::new(header_width, 18.0), Sense::drag());
-                            // Six-dot grip.
-                            let dot = Color32::from_gray(150);
-                            let grip_x = header_rect.min.x + 3.0;
-                            let grip_y = header_rect.center().y;
-                            for dx in [0.0_f32, 5.0] {
-                                for dy in [-4.5_f32, 0.0, 4.5] {
-                                    ui.painter().circle_filled(
-                                        Pos2::new(grip_x + dx, grip_y + dy),
-                                        1.4,
-                                        dot,
-                                    );
+                            if show_controls {
+                                // Six-dot grip.
+                                let dot = Color32::from_gray(150);
+                                let grip_x = header_rect.min.x + 3.0;
+                                let grip_y = header_rect.center().y;
+                                for dx in [0.0_f32, 5.0] {
+                                    for dy in [-4.5_f32, 0.0, 4.5] {
+                                        ui.painter().circle_filled(
+                                            Pos2::new(grip_x + dx, grip_y + dy),
+                                            1.4,
+                                            dot,
+                                        );
+                                    }
                                 }
                             }
+                            let title_left = if show_controls {
+                                header_rect.min.x + 16.0
+                            } else {
+                                header_rect.min.x + 2.0
+                            };
                             let mut label_clip = header_rect;
                             if let Some(badge) = &b.badge {
                                 let color = tone_color(badge.tone);
@@ -262,12 +289,19 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                 }
                             }
                             ui.painter().with_clip_rect(label_clip).text(
-                                Pos2::new(header_rect.min.x + 16.0, header_rect.center().y),
+                                Pos2::new(title_left, header_rect.center().y),
                                 Align2::LEFT_CENTER,
                                 &b.label,
                                 FontId::proportional(13.0),
-                                Color32::from_gray(210),
+                                Color32::from_gray(230),
                             );
+                            // In simple mode the hovers show the technical
+                            // header; in technical mode it is already visible.
+                            let response = if !b.detail.is_empty() && b.detail != b.label {
+                                response.on_hover_text(&b.detail)
+                            } else {
+                                response
+                            };
                             if response.dragged() {
                                 interacted = true;
                                 if !suppress_block_drag {
@@ -280,31 +314,34 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                     });
                                 }
                             }
-                            if !b.role_choices.is_empty() {
+                            if show_role {
                                 render_role_picker(ui, b, msgs);
                             }
-                            if ui
-                                .small_button("×")
-                                .on_hover_text("Delete block…")
-                                .clicked()
-                            {
-                                msgs.push(Msg::RequestDelete(b.id));
-                            }
-                            if ui
-                                .small_button(if b.edit_mode { "✓" } else { "✏" })
-                                .on_hover_text(if b.edit_mode {
-                                    "Commit changes (Ctrl+Enter)"
-                                } else {
-                                    "Edit block"
-                                })
-                                .clicked()
-                            {
-                                if b.edit_mode {
-                                    msgs.push(Msg::CommitEdit(b.id));
-                                } else {
-                                    msgs.push(Msg::BeginEdit(b.id));
+                            ui.scope(|ui| {
+                                ui.set_opacity(if show_controls { 1.0 } else { 0.3 });
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text("Delete block…")
+                                    .clicked()
+                                {
+                                    msgs.push(Msg::RequestDelete(b.id));
                                 }
-                            }
+                                if ui
+                                    .small_button(if b.edit_mode { "✓" } else { "✏" })
+                                    .on_hover_text(if b.edit_mode {
+                                        "Commit changes (Ctrl+Enter)"
+                                    } else {
+                                        "Edit block"
+                                    })
+                                    .clicked()
+                                {
+                                    if b.edit_mode {
+                                        msgs.push(Msg::CommitEdit(b.id));
+                                    } else {
+                                        msgs.push(Msg::BeginEdit(b.id));
+                                    }
+                                }
+                            });
                         });
 
                         ui.separator();
@@ -394,7 +431,15 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                             });
                             interacted = true;
                         }
-                    });
+                    })
+                    .response
+                    .rect;
+                // The role's coloured left edge, words only in technical mode.
+                let edge = Rect::from_min_size(
+                    card.min + Vec2::new(0.0, 3.0),
+                    Vec2::new(3.0, (card.height() - 6.0).max(0.0)),
+                );
+                ui.painter().rect_filled(edge, 1.0, role_color(b));
             });
 
         if interacted {
@@ -599,7 +644,7 @@ pub(crate) fn render_block_content(
                 .auto_shrink([false, true])
                 .show_rows(ui, 22.0, table.rows.len() + 1, |ui, rows| {
                     egui::Grid::new(("table-grid", block.id))
-                        .striped(true)
+                        .striped(false)
                         .min_col_width(104.0)
                         .show(ui, |ui| {
                             for row_index in rows {
@@ -985,16 +1030,8 @@ fn draw_arrows(painter: &egui::Painter, viewport: Rect, camera: &Camera, model: 
                 },
             galley.size() + Vec2::new(6.0, 2.0),
         );
-        // Avoid putting a label under a block; the full name remains available on hover.
-        if active
-            || (!label.intersects(*a)
-                && !label.intersects(*b)
-                && !visible.iter().any(|block| {
-                    block.id != arrow.from
-                        && block.id != arrow.to
-                        && label.intersects(screen_rect(block))
-                }))
-        {
+        // Binding labels only for the hovered arrow; the rest stay quiet.
+        if active {
             painter.rect_filled(label, 3.0, Color32::from_gray(27));
             painter.galley(label.min + Vec2::new(3.0, 1.0), galley, color);
         }
@@ -1065,13 +1102,6 @@ fn draw_offscreen_indicators(
             color,
             Stroke::NONE,
         ));
-        painter.text(
-            edge - direction * 25.0,
-            Align2::CENTER_CENTER,
-            format!("#{}", block.id),
-            FontId::proportional(10.0),
-            color,
-        );
     }
 }
 
@@ -1104,11 +1134,4 @@ fn draw_grid_and_origin(painter: &egui::Painter, rect: &Rect, camera: &Camera) {
     let accent = Color32::from_rgb(120, 180, 255);
     painter.circle_filled(origin, 3.5 * camera.zoom, accent);
     painter.circle_stroke(origin, 6.0 * camera.zoom, Stroke::new(1.0_f32, accent));
-    painter.text(
-        origin + Vec2::new(10.0, 10.0) * camera.zoom,
-        Align2::LEFT_TOP,
-        "(0, 0)",
-        FontId::proportional(11.0 * camera.zoom),
-        Color32::from_gray(170),
-    );
 }

@@ -48,8 +48,12 @@ pub struct CanvasBlock {
     pub head_sha256: Option<String>,
     /// Run state of a Code block.
     pub run: Option<RunState>,
-    /// Header text, such as `Code #4 · Line totals · transform · 3f9a2c1b`.
+    /// Header text, such as `Line totals` in simple mode or the full
+    /// technical form when View → Show technical details is on. Lua writes it.
     pub label: String,
+    /// The technical header (`Code #4 · Line totals · transform · 3f9a2c1b`)
+    /// for tooltips, even in simple mode.
+    pub detail: String,
     /// A status badge drawn at the right of the header, such as `VERIFIED`.
     pub badge: Option<Badge>,
     /// Code blocks: the tables listed in the Inputs menu.
@@ -191,6 +195,9 @@ pub struct RenderSnapshot {
     /// The scale control's text, such as `110%`.
     pub ui_scale_label: String,
     pub flow_mode: bool,
+    /// View → Show technical details: Lua puts hashes, block numbers and
+    /// role words back into the labels.
+    pub technical: bool,
     pub flow_order: Vec<u64>,
     pub can_undo_delete: bool,
     /// Example frames drawn behind their member blocks.
@@ -239,6 +246,8 @@ pub(crate) struct LuaDocument {
     #[serde(default)]
     pub flow_mode: bool,
     #[serde(default)]
+    pub technical: bool,
+    #[serde(default)]
     pub flow_order: Vec<u64>,
     #[serde(default)]
     pub can_undo_delete: bool,
@@ -272,6 +281,8 @@ pub(crate) struct LuaBlock {
     pub run: Option<RunState>,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub detail: String,
     #[serde(default)]
     pub badge: Option<Badge>,
     #[serde(default)]
@@ -308,6 +319,8 @@ pub enum Msg {
     },
     AlignBlocks,
     SetFlowMode(bool),
+    /// View → Show technical details: Lua swaps in technical labels.
+    SetTechnical(bool),
     /// Set a table's role from the header picker; Lua validates the choice.
     SetRole {
         id: u64,
@@ -404,6 +417,7 @@ impl Msg {
             Self::ImportTable { .. } => "import_table",
             Self::AlignBlocks => "align_blocks",
             Self::SetFlowMode(_) => "set_flow_mode",
+            Self::SetTechnical(_) => "set_technical",
             Self::SetRole { .. } => "set_role",
             Self::NewExample => "new_example",
             Self::MakeExample { .. } => "make_example",
@@ -489,6 +503,7 @@ impl RenderSnapshot {
                         head_sha256: block.head_sha256,
                         run: block.run,
                         label: block.label,
+                        detail: block.detail,
                         badge: block.badge,
                         input_choices: block.input_choices,
                         role_choices: block.role_choices,
@@ -511,6 +526,7 @@ impl RenderSnapshot {
             ui_scale: document.ui_scale,
             ui_scale_label: document.ui_scale_label,
             flow_mode: document.flow_mode,
+            technical: document.technical,
             flow_order: document.flow_order,
             can_undo_delete: document.can_undo_delete,
             examples: document.examples,

@@ -1544,6 +1544,62 @@ mod tests {
         assert!(hint.contains("Compared with derived Table #"), "{hint}");
     }
 
+    /// Simple mode is the default: Canvas headers are the block's title (or
+    /// its kind when untitled), while the full technical header stays one
+    /// hover away in `detail`. View → Show technical details swaps the
+    /// technical label in and out from Lua, for every block at once.
+    #[test]
+    fn simple_headers_hide_technical_details_until_toggled() {
+        let mut harness = Harness::open(Start::Example);
+        assert!(!harness.snapshot().technical);
+
+        let orders = harness.titled("Orders");
+        assert_eq!(orders.label, "Orders");
+        assert!(orders.detail.contains("Table #"), "{}", orders.detail);
+        assert!(orders.detail.contains("have"), "{}", orders.detail);
+        assert_ne!(orders.label, orders.detail);
+
+        // An untitled block falls back to its kind, still without numbers.
+        let untitled = harness
+            .snapshot()
+            .blocks
+            .into_iter()
+            .filter(|block| block.title.as_deref().is_none_or(str::is_empty))
+            .collect::<Vec<_>>();
+        if let Some(block) = untitled.first() {
+            assert_eq!(block.label, block.label.trim_end_matches(" · editing"));
+            assert!(!block.label.contains('#'), "{}", block.label);
+        }
+        let code = harness
+            .snapshot()
+            .blocks
+            .into_iter()
+            .find(|block| block.kind == BlockKind::Code)
+            .unwrap();
+        assert!(!code.label.contains("transform"), "{}", code.label);
+        assert!(code.detail.contains("transform"), "{}", code.detail);
+        assert!(code.detail.contains('#'), "{}", code.detail);
+
+        // Toggle technical details on: the label becomes the technical form.
+        harness.apply(vec![Msg::SetTechnical(true)]);
+        assert!(harness.snapshot().technical);
+        let technical = harness.titled("Orders");
+        assert_eq!(technical.label, technical.detail);
+        assert!(technical.label.contains("Table #"), "{}", technical.label);
+        let technical_code = harness
+            .snapshot()
+            .blocks
+            .into_iter()
+            .find(|block| block.kind == BlockKind::Code)
+            .unwrap();
+        assert_eq!(technical_code.label, technical_code.detail);
+
+        // And off again: simple labels return.
+        harness.apply(vec![Msg::SetTechnical(false)]);
+        assert!(!harness.snapshot().technical);
+        assert_eq!(harness.titled("Orders").label, "Orders");
+    }
+
     /// Every starter runs as inserted, on number-and-text tables and on
     /// text-only tables.
     #[test]

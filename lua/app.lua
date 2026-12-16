@@ -159,7 +159,9 @@ end
 
 -- View: what Rust draws ------------------------------------------------
 
--- `Code #4 · Line totals · transform · 3f9a2c1b`
+-- Technical header: `Code #4 · Line totals · transform · 3f9a2c1b`.
+-- Simple header (the default): the title, or the kind when untitled.
+-- `detail` is always the technical form, for the hover tooltip.
 local function block_label(block)
     local parts = { KIND_NAMES[block.kind] .. " #" .. block.id }
     if block.title and block.title ~= "" then
@@ -173,7 +175,15 @@ local function block_label(block)
             table.insert(parts, block.head_sha256:sub(1, 8))
         end
     end
-    return table.concat(parts, " · ")
+    local detail = table.concat(parts, " · ")
+    if document.technical then
+        return detail, detail
+    end
+    local simple = block.title and block.title ~= "" and block.title or KIND_NAMES[block.kind]
+    if block.edit_mode then
+        simple = simple .. " · editing"
+    end
+    return simple, detail
 end
 
 local function table_name(block)
@@ -384,7 +394,7 @@ local function refresh_view()
         examples.refresh()
     end
     for _, block in ipairs(document.blocks) do
-        block.label = block_label(block)
+        block.label, block.detail = block_label(block)
         if block.kind == "code" then
             block.input_choices = input_choices(block, tables)
             block.input_strip = input_strip(block)
@@ -521,6 +531,7 @@ function initialize(options)
         ui_scale = 1.0,
         window = { width = WINDOW_DEFAULT.width, height = WINDOW_DEFAULT.height },
         flow_mode = false,
+        technical = false,
         deleted_history = {},
         examples = {},
         next_example_id = 1,
@@ -558,6 +569,8 @@ local function update_one(message)
         examples.remove(message.example_id)
     elseif kind == "set_flow_mode" then
         document.flow_mode = message.enabled
+    elseif kind == "set_technical" then
+        document.technical = message.enabled
     elseif kind == "set_role" then
         local block = find_block(message.id)
         local allowed = false

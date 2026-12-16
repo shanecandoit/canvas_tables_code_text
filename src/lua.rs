@@ -409,6 +409,10 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("type", "set_flow_mode")?;
             table.set("enabled", *enabled)?;
         }
+        Msg::SetTechnical(enabled) => {
+            table.set("type", "set_technical")?;
+            table.set("enabled", *enabled)?;
+        }
         Msg::SetRole { id, role } => {
             table.set("type", "set_role")?;
             table.set("id", *id)?;
@@ -1055,10 +1059,12 @@ mod tests {
         assert_eq!(created.blocks.len(), 1);
         let block = engine.block(1);
         assert_eq!(block.content, BlockContent::Text(String::new()));
+        // Simple header by default; the technical one is kept in `detail`.
+        assert_eq!(block.label, "Text");
         assert!(
-            block.label.starts_with("Text #1 · note · "),
+            block.detail.starts_with("Text #1 · note · "),
             "{}",
-            block.label
+            block.detail
         );
 
         engine
@@ -1072,7 +1078,8 @@ mod tests {
             .unwrap();
         let block = engine.block(1);
         assert!(block.edit_mode);
-        assert_eq!(block.label, "Text #1 · editing");
+        assert_eq!(block.label, "Text · editing");
+        assert_eq!(block.detail, "Text #1 · editing");
         assert_eq!(block.content, BlockContent::Text(String::new()));
         assert_eq!(
             block.draft,
@@ -1232,8 +1239,15 @@ mod tests {
         assert_eq!(snapshot.blocks.len(), 10);
 
         let revenue = engine.titled("Revenue by category");
-        assert!(revenue.label.starts_with("Code #"), "{}", revenue.label);
-        assert!(revenue.label.contains("Revenue by category · transform · "));
+        assert_eq!(revenue.label, "Revenue by category");
+        assert!(revenue.detail.starts_with("Code #"), "{}", revenue.detail);
+        assert!(
+            revenue
+                .detail
+                .contains("Revenue by category · transform · "),
+            "{}",
+            revenue.detail
+        );
         let bindings: Vec<&str> = snapshot
             .arrows
             .iter()

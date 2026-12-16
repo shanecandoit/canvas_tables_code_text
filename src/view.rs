@@ -89,6 +89,18 @@ fn render_toolbar(ctx: &egui::Context, model: &RenderSnapshot, msgs: &mut Vec<Ms
 }
 
 fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
+    let loose_tables: Vec<u64> = model
+        .blocks
+        .iter()
+        .filter(|block| {
+            block.kind == BlockKind::Table
+                && !model
+                    .examples
+                    .iter()
+                    .any(|example| example.members.contains(&block.id))
+        })
+        .map(|block| block.id)
+        .collect();
     ui.menu_button("File", |ui| {
         if ui.button("New canvas…").clicked() {
             msgs.push(Msg::RequestNewCanvas);
@@ -106,6 +118,17 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
             msgs.push(Msg::NewExample);
             ui.close_menu();
         }
+        if ui
+            .add_enabled(!loose_tables.is_empty(), egui::Button::new("Make example"))
+            .on_hover_text("Wrap every table not yet in an example in a new Example frame")
+            .on_disabled_hover_text("Every table is already in an example. Use + Table to add one.")
+            .clicked()
+        {
+            msgs.push(Msg::MakeExample {
+                member_ids: loose_tables.clone(),
+            });
+            ui.close_menu();
+        }
         if ui.button("Screenshot").clicked() {
             msgs.push(Msg::TakeScreenshot);
             ui.close_menu();
@@ -120,28 +143,6 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
     if ui.button("+ Table").clicked() {
         msgs.push(Msg::AddBlock(BlockKind::Table));
     }
-    let loose_tables: Vec<u64> = model
-        .blocks
-        .iter()
-        .filter(|block| {
-            block.kind == BlockKind::Table
-                && !model
-                    .examples
-                    .iter()
-                    .any(|example| example.members.contains(&block.id))
-        })
-        .map(|block| block.id)
-        .collect();
-    if ui
-        .add_enabled(!loose_tables.is_empty(), egui::Button::new("Make example"))
-        .on_hover_text("Wrap every table not yet in an example in a new Example frame")
-        .on_disabled_hover_text("Every table is already in an example. Use + Table to add one.")
-        .clicked()
-    {
-        msgs.push(Msg::MakeExample {
-            member_ids: loose_tables,
-        });
-    }
     if model.can_undo_delete
         && ui
             .button("Undo delete")
@@ -149,14 +150,6 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
             .clicked()
     {
         msgs.push(Msg::UndoDelete);
-    }
-    if ui
-        .add_enabled(!model.flow_mode, egui::Button::new("Align"))
-        .on_hover_text("Stack blocks by creation order with one grid gap")
-        .on_disabled_hover_text("Switch to Canvas to change spatial positions")
-        .clicked()
-    {
-        msgs.push(Msg::AlignBlocks);
     }
     ui.separator();
     if ui
@@ -173,28 +166,52 @@ fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Ms
     {
         msgs.push(Msg::SetFlowMode(true));
     }
-    if ui
-        .add_enabled(!model.flow_mode, egui::Button::new("Fit all"))
-        .on_hover_text("Fit every visible block on the canvas")
-        .clicked()
-    {
-        msgs.push(Msg::FitAll {
-            width: 0.0,
-            height: 0.0,
-        });
-    }
-    if !model.flow_mode
-        && (model.camera.zoom - 1.0).abs() > 0.001
-        && ui
-            .button("Actual size")
-            .on_hover_text("Return canvas blocks to full size")
+    ui.menu_button("View", |ui| {
+        let mut technical = model.technical;
+        if ui
+            .checkbox(&mut technical, "Show technical details")
+            .on_hover_text("Show block numbers, roles and hashes in labels")
+            .changed()
+        {
+            msgs.push(Msg::SetTechnical(technical));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(!model.flow_mode, egui::Button::new("Align blocks"))
+            .on_hover_text("Stack blocks by creation order with one grid gap")
+            .on_disabled_hover_text("Switch to Canvas to change spatial positions")
             .clicked()
-    {
-        msgs.push(Msg::ActualSize {
-            width: 0.0,
-            height: 0.0,
-        });
-    }
+        {
+            msgs.push(Msg::AlignBlocks);
+            ui.close_menu();
+        }
+        if ui
+            .add_enabled(!model.flow_mode, egui::Button::new("Fit all"))
+            .on_hover_text("Fit every visible block on the canvas")
+            .on_disabled_hover_text("Flow lays itself out; nothing to fit")
+            .clicked()
+        {
+            msgs.push(Msg::FitAll {
+                width: 0.0,
+                height: 0.0,
+            });
+            ui.close_menu();
+        }
+        if !model.flow_mode
+            && (model.camera.zoom - 1.0).abs() > 0.001
+            && ui
+                .button("Actual size")
+                .on_hover_text("Return canvas blocks to full size")
+                .clicked()
+        {
+            msgs.push(Msg::ActualSize {
+                width: 0.0,
+                height: 0.0,
+            });
+            ui.close_menu();
+        }
+    });
 }
 
 fn render_status(ctx: &egui::Context, model: &RenderSnapshot, status_message: &str) {

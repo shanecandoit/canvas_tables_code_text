@@ -11,7 +11,7 @@ use egui::{Align, Color32, FontId, Key, Layout, Pos2, Rect, RichText, Stroke, Ve
 use crate::app::{BlockContent, CanvasBlock, Msg, RenderSnapshot, RunStatus, TableData, Tone};
 use crate::canvas::{
     render_block_content, render_inputs_menu, render_role_picker, render_run_status,
-    render_snippets_menu,
+    render_snippets_menu, role_color,
 };
 use crate::cas::BlockKind;
 
@@ -41,21 +41,6 @@ fn tone_color(tone: Tone) -> Color32 {
         Tone::Ok => OK_COLOR,
         Tone::Warn => WARN_COLOR,
         Tone::Error => ERROR_COLOR,
-    }
-}
-
-/// The coloured left edge that says what a cell is, without a word.
-fn role_color(block: &CanvasBlock) -> Color32 {
-    if block.edit_mode {
-        return Color32::from_rgb(120, 180, 255);
-    }
-    match (block.kind, &block.role) {
-        (BlockKind::Text, _) => Color32::from_gray(120),
-        (BlockKind::Code, _) => Color32::from_rgb(230, 180, 80),
-        (BlockKind::Table, crate::manifest::BlockRole::Have) => Color32::from_rgb(120, 160, 210),
-        (BlockKind::Table, crate::manifest::BlockRole::Want) => Color32::from_rgb(110, 190, 140),
-        (BlockKind::Table, crate::manifest::BlockRole::Derived) => Color32::from_rgb(170, 140, 210),
-        (BlockKind::Table, _) => Color32::from_gray(110),
     }
 }
 
@@ -459,7 +444,15 @@ fn render_note(ui: &mut egui::Ui, block: &CanvasBlock, text: &str) {
         .unwrap_or(false);
     let long = lines.len() > NOTE_PREVIEW_LINES;
     let shown = if long && !expanded {
-        lines[..NOTE_PREVIEW_LINES].join("\n") + " …"
+        // Cut at the last blank line inside the preview so a paragraph or a
+        // list is never cut in half; fall back to the line limit.
+        let window = &lines[..NOTE_PREVIEW_LINES.min(lines.len())];
+        let cut = window
+            .iter()
+            .rposition(|line| line.trim().is_empty())
+            .filter(|index| *index > 0)
+            .unwrap_or(window.len());
+        window[..cut].join("\n").trim_end().to_owned()
     } else {
         text.to_owned()
     };
@@ -518,7 +511,7 @@ fn draw_connections(
     positions: &HashMap<u64, usize>,
     active: u64,
 ) {
-    let color = Color32::from_rgb(255, 218, 120);
+    let color = Color32::from_rgb(170, 190, 215);
     let painter = ui.painter();
     for (index, arrow) in model.arrows.iter().enumerate() {
         if arrow.from != active && arrow.to != active {
@@ -553,11 +546,10 @@ fn draw_connections(
         );
         painter.rect_filled(label, 3.0, Color32::from_gray(24));
         painter.galley(label.min + Vec2::new(3.0, 1.0), galley, color);
-        for id in [arrow.from, arrow.to] {
-            if let Some(rect) = cards.get(&id) {
-                painter.rect_stroke(*rect, 3.0, Stroke::new(1.5_f32, color));
-            }
-        }
+    }
+    // Mark only the hovered cell, never both ends of every line.
+    if let Some(rect) = cards.get(&active) {
+        painter.rect_stroke(*rect, 3.0, Stroke::new(1.0_f32, color));
     }
 }
 
