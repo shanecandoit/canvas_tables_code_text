@@ -137,6 +137,26 @@ impl LuaStateEngine {
         let document: LuaDocument = self.lua.from_value_with(value, FROM_LUA)?;
         Ok(RenderSnapshot::from_lua_document(document))
     }
+
+    pub fn workspace_manifest(&self) -> LuaResult<CanvasManifest> {
+        let export: Function = self.lua.globals().get("workspace_manifest")?;
+        self.lua.from_value_with(export.call(())?, FROM_LUA)
+    }
+
+    pub fn restore_workspace(&self, manifest: &CanvasManifest, store: &ObjectStore) -> LuaResult<()> {
+        let mut saved = serde_json::to_value(manifest).map_err(LuaError::external)?;
+        let blocks = saved["blocks"].as_array_mut().expect("manifest blocks");
+        for (entry, block) in manifest.blocks.iter().zip(blocks) {
+            let object = store.read(&entry.head_sha256).map_err(LuaError::external)?;
+            if object.kind != entry.kind {
+                return Err(LuaError::external(format!("object for block {} has the wrong kind", entry.uuid)));
+            }
+            block["content"] = serde_json::to_value(content_from_payload(&object.payload))
+                .map_err(LuaError::external)?;
+        }
+        let restore: Function = self.lua.globals().get("restore_workspace")?;
+        restore.call::<()>(self.lua.to_value(&saved)?)
+    }
 }
 
 fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
@@ -391,6 +411,7 @@ fn deserialize_block_entry(table: &Table) -> LuaResult<BlockEntry> {
         .map_err(|e| LuaError::external(e.to_string()))?;
 
     Ok(BlockEntry {
+        id: None,
         uuid,
         kind: match kind_str.as_str() {
             "text" => BlockKind::Text,

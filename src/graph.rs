@@ -325,6 +325,7 @@ mod tests {
 
     fn block(kind: BlockKind, role: BlockRole) -> BlockEntry {
         BlockEntry {
+            id: None,
             uuid: Uuid::now_v7(),
             kind,
             role,

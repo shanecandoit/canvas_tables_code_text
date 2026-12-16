@@ -40,6 +40,8 @@ impl Default for Viewport {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlockEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     pub uuid: uuid::Uuid,
     pub kind: BlockKind,
     pub role: BlockRole,
@@ -93,7 +95,13 @@ impl CanvasManifest {
     pub fn save<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
         let yaml = serde_yaml::to_string(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(path, yaml)
+        let path = path.as_ref();
+        let temp = path.with_file_name(format!(".canvas-{}.tmp", uuid::Uuid::now_v7()));
+        let result = std::fs::write(&temp, yaml).and_then(|()| std::fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
+        result
     }
 
     /// Find a block by UUID.

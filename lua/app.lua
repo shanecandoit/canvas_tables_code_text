@@ -419,3 +419,62 @@ end
 function snapshot()
     return document
 end
+
+-- Only committed state belongs in the workspace manifest.
+function workspace_manifest()
+    local result = {
+        version = 1, title = document.title or "Untitled",
+        viewport = { pan_x = document.camera.offset_x, pan_y = document.camera.offset_y,
+            zoom = document.camera.zoom },
+        blocks = {}, arrows = {},
+    }
+    local uuids = {}
+    for _, block in ipairs(document.blocks) do
+        uuids[block.id] = block.uuid
+        table.insert(result.blocks, {
+            id = block.id, uuid = block.uuid, kind = block.kind, role = block.role,
+            title = block.title or "", head_sha256 = block.head_sha256,
+            x = block.x, y = block.y, width = block.width, height = block.height,
+            hidden = block.hidden,
+        })
+    end
+    for _, arrow in ipairs(document.arrows) do
+        table.insert(result.arrows, {
+            id = tostring(arrow.id), from_uuid = uuids[arrow.from],
+            to_uuid = uuids[arrow.to], binding = arrow.binding,
+        })
+    end
+    return result
+end
+
+-- Rust validates the manifest and resolves object hashes before handing it
+-- to Lua, so a failed load cannot replace the current document.
+function restore_workspace(saved)
+    document.title = saved.title
+    document.camera = { offset_x = saved.viewport.pan_x, offset_y = saved.viewport.pan_y,
+        zoom = saved.viewport.zoom }
+    document.blocks, document.arrows, document.run_requests = {}, {}, {}
+    document.next_id, document.next_arrow_id = 1, 1
+    local ids = {}
+    for _, entry in ipairs(saved.blocks) do
+        local id = entry.id
+        document.next_id = math.max(document.next_id, id + 1)
+        ids[entry.uuid] = id
+        local block = {
+            id = id, uuid = entry.uuid, kind = entry.kind, role = entry.role,
+            title = entry.title ~= "" and entry.title or nil,
+            x = entry.x, y = entry.y, width = entry.width, height = entry.height,
+            hidden = entry.hidden, edit_mode = false, head_sha256 = entry.head_sha256,
+            content = entry.content,
+        }
+        if block.kind == "code" then set_run(block, "stale") end
+        table.insert(document.blocks, block)
+    end
+    for _, entry in ipairs(saved.arrows) do
+        local id = tonumber(entry.id)
+        document.next_arrow_id = math.max(document.next_arrow_id, id + 1)
+        table.insert(document.arrows, { id = id, from = ids[entry.from_uuid],
+            to = ids[entry.to_uuid], binding = entry.binding })
+    end
+    refresh_view()
+end
