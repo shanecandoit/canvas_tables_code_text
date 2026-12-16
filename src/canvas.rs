@@ -206,7 +206,12 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
 
                         // Title bar with drag handle and block type.
                         ui.horizontal(|ui| {
-                            let header_width = (content_size.x - 64.0).max(0.0);
+                            let buttons_width = if b.role_choices.is_empty() {
+                                64.0
+                            } else {
+                                128.0
+                            };
+                            let header_width = (content_size.x - buttons_width).max(0.0);
                             let (header_rect, response) = ui
                                 .allocate_exact_size(Vec2::new(header_width, 18.0), Sense::drag());
                             // Six-dot grip.
@@ -271,6 +276,9 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                         delta: world_delta,
                                     });
                                 }
+                            }
+                            if !b.role_choices.is_empty() {
+                                render_role_picker(ui, b, msgs);
                             }
                             if ui
                                 .small_button("×")
@@ -466,6 +474,34 @@ fn render_run_status(ui: &mut egui::Ui, run: &RunState) {
     if let Some(hint) = &run.hint {
         status.on_hover_text(hint);
     }
+}
+
+/// The header's role picker for tables. Lua lists the roles, marks the
+/// current one and explains each; Rust only draws the menu.
+pub(crate) fn render_role_picker(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &mut Vec<Msg>) {
+    let current = block
+        .role_choices
+        .iter()
+        .find(|choice| choice.checked)
+        .map(|choice| choice.role.as_str())
+        .unwrap_or("role");
+    ui.menu_button(RichText::new(current).small(), |ui| {
+        for choice in &block.role_choices {
+            if ui
+                .selectable_label(choice.checked, choice.label.as_str())
+                .on_hover_text(choice.hint.as_str())
+                .clicked()
+            {
+                msgs.push(Msg::SetRole {
+                    id: block.id,
+                    role: choice.role.clone(),
+                });
+                ui.close_menu();
+            }
+        }
+    })
+    .response
+    .on_hover_text("What this table means: have, want, input or note. Runs set derived.");
 }
 
 /// Tick tables to feed them to the Code block as `inputs.<binding>`. Lua

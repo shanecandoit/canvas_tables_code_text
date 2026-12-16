@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use egui::{Color32, FontId, Key, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::app::{CanvasBlock, Msg, RenderSnapshot};
-use crate::canvas::{render_block_content, render_code_footer};
+use crate::canvas::{render_block_content, render_code_footer, render_role_picker};
 use crate::cas::BlockKind;
 
 const GAP: f32 = 56.0;
@@ -128,11 +128,19 @@ fn render_flow_card_header(ui: &mut egui::Ui, block: &CanvasBlock, msgs: &mut Ve
         None => format!("{kind} #{}", block.id),
     };
     ui.horizontal(|ui| {
+        let picker_width = if block.role_choices.is_empty() {
+            0.0
+        } else {
+            64.0
+        };
         ui.add_sized(
-            [ui.available_width(), 20.0],
+            [(ui.available_width() - picker_width).max(40.0), 20.0],
             egui::Label::new(RichText::new(heading).strong()).truncate(),
         )
         .on_hover_text(&block.label);
+        if !block.role_choices.is_empty() {
+            render_role_picker(ui, block, msgs);
+        }
         if let Some(badge) = &block.badge {
             ui.label(RichText::new(&badge.text).color(Color32::from_rgb(110, 190, 140)))
                 .on_hover_text(badge.hint.as_deref().unwrap_or(""));

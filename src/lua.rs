@@ -311,6 +311,11 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
             table.set("type", "set_flow_mode")?;
             table.set("enabled", *enabled)?;
         }
+        Msg::SetRole { id, role } => {
+            table.set("type", "set_role")?;
+            table.set("id", *id)?;
+            table.set("role", role.as_str())?;
+        }
         Msg::FitAll { width, height } => {
             table.set("type", "fit_all")?;
             table.set("width", *width)?;

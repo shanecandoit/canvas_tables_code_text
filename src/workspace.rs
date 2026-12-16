@@ -217,6 +217,7 @@ impl Workspace {
                     | Msg::NewCanvas
                     | Msg::LoadExample
                     | Msg::UndoDelete
+                    | Msg::SetRole { .. }
             )
         }) {
             self.save_manifest()?;

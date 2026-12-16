@@ -54,6 +54,8 @@ pub struct CanvasBlock {
     pub badge: Option<Badge>,
     /// Code blocks: the tables listed in the Inputs menu.
     pub input_choices: Vec<InputChoice>,
+    /// Table blocks: the roles offered by the header's role picker.
+    pub role_choices: Vec<RoleChoice>,
     /// Code blocks: one line per connected input, shown above the code.
     pub input_strip: Vec<String>,
     pub run_enabled: bool,
@@ -92,6 +94,16 @@ pub struct InputChoice {
     pub label: String,
     pub checked: bool,
     pub enabled: bool,
+}
+
+/// One role in a table's header role picker. Lua writes the label and the
+/// one-line explanation; `derived` is never offered because runs set it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoleChoice {
+    pub role: String,
+    pub label: String,
+    pub hint: String,
+    pub checked: bool,
 }
 
 /// A starter program offered in a Code block's Snippets menu.
@@ -238,6 +250,8 @@ pub(crate) struct LuaBlock {
     #[serde(default)]
     pub input_choices: Vec<InputChoice>,
     #[serde(default)]
+    pub role_choices: Vec<RoleChoice>,
+    #[serde(default)]
     pub input_strip: Vec<String>,
     #[serde(default)]
     pub run_enabled: bool,
@@ -267,6 +281,11 @@ pub enum Msg {
     },
     AlignBlocks,
     SetFlowMode(bool),
+    /// Set a table's role from the header picker; Lua validates the choice.
+    SetRole {
+        id: u64,
+        role: String,
+    },
     FitAll {
         width: f32,
         height: f32,
@@ -348,6 +367,7 @@ impl Msg {
             Self::ImportTable { .. } => "import_table",
             Self::AlignBlocks => "align_blocks",
             Self::SetFlowMode(_) => "set_flow_mode",
+            Self::SetRole { .. } => "set_role",
             Self::FitAll { .. } => "fit_all",
             Self::ActualSize { .. } => "actual_size",
             Self::FocusBlock { .. } => "focus_block",
@@ -431,6 +451,7 @@ impl RenderSnapshot {
                         label: block.label,
                         badge: block.badge,
                         input_choices: block.input_choices,
+                        role_choices: block.role_choices,
                         input_strip: block.input_strip,
                         run_enabled: block.run_enabled,
                         run_hint: block.run_hint,

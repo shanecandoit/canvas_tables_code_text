@@ -14,6 +14,14 @@ local snippets = require("snippets")
 local document
 
 local DEFAULT_ROLES = { text = "note", code = "transform", table = "input" }
+-- What a table's role means, offered by the header's role picker. `derived`
+-- is deliberately absent: only runs set it.
+local ROLE_CHOICES = {
+    { role = "have", hint = "Starting data you transform." },
+    { role = "want", hint = "The result you expect. A run passes when its result matches this table exactly." },
+    { role = "input", hint = "A table that code reads." },
+    { role = "note", hint = "An annotation, not data." },
+}
 local KIND_NAMES = { text = "Text", code = "Code", table = "Table" }
 -- Steps for the UI scale controls and Ctrl+Plus / Ctrl+Minus.
 local UI_SCALES = { 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0 }
@@ -297,6 +305,16 @@ local function refresh_view()
         elseif block.kind == "table" then
             block.empty_hint = block.role == "derived"
                 and "Empty. Run the Code block that writes here." or "Empty table."
+            local choices = {}
+            for _, choice in ipairs(ROLE_CHOICES) do
+                table.insert(choices, {
+                    role = choice.role,
+                    label = choice.role == block.role and (choice.role .. " ✓") or choice.role,
+                    hint = choice.hint,
+                    checked = choice.role == block.role,
+                })
+            end
+            block.role_choices = choices
         end
     end
     document.ui_scale_label = string.format("%d%%", math.floor(document.ui_scale * 100 + 0.5))
@@ -433,6 +451,22 @@ local function update_one(message)
         align_blocks()
     elseif kind == "set_flow_mode" then
         document.flow_mode = message.enabled
+    elseif kind == "set_role" then
+        local block = find_block(message.id)
+        local allowed = false
+        for _, choice in ipairs(ROLE_CHOICES) do
+            if choice.role == message.role then allowed = true end
+        end
+        if not block then
+            document.notice = "No such block."
+        elseif block.kind ~= "table" then
+            document.notice = "Only tables have a have/want role; code is a transform and text is a note."
+        elseif not allowed then
+            document.notice = "Unknown role '" .. tostring(message.role) .. "'. Runs set derived; pick have, want, input or note."
+        elseif block.role ~= message.role then
+            block.role = message.role
+            document.notice = "Role set to " .. message.role .. "."
+        end
     elseif kind == "fit_all" then
         local min_x, min_y, max_x, max_y
         for _, block in ipairs(document.blocks) do

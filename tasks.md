@@ -10,6 +10,7 @@ Next up — HaveWant and FlowNotebook, in this order (the analyst workflow; ever
 4. FlowNotebook 16–18, 21: the bridge slice — New bridge, explicit Want pairing, goal bar, + Add step. Bridge state (steps, pairing, suggestions) is Lua-owned.
 5. FlowNotebook 20, 22: next-step suggestions and form steps writing Starlark from `lua/snippets.lua`.
 6. FlowNotebook 28 + HaveWantContract 18: the example bridge with an end-to-end ✓ test, then headless `canvas verify`.
+Quick wins after the analyst workflow (small, high value): UiFriendliness 43 (`Ctrl+S` notice), 39 (slim toolbar), 37 (readable tables), 31 (view-only sort and filter), 33 (reload from file), 36 (what changed after a re-run), 23 (Run all out of date).
 Done along the way: FlowNotebook 15 (card layout fix), an e2e test fixing the exercise in Flow across view switches and a reopen (validation 13, partial), UI scale/window persistence (UiFriendliness 1).
 
 * Desktop Shell and [[EguiRenderer]]
@@ -237,6 +238,25 @@ Workspaces and documentation:
 28. [ ] Open any folder as a workspace: a folder argument (`canvas_tables_code_text <folder>`), File → Open folder…, and a recent-folders list. Today the app always uses the directory it was launched from.
 29. [ ] Show a short welcome on first launch in an empty folder: open the example, start blank, or open another folder.
 30. [ ] Keep `README.md`, `spec.md` and `user-guide.html` in step with features: the README shortcut table should come from the keymap (task 17), and `user-guide.html` needs a Have/Want chapter once Example frames land.
+
+Working with tables (useful features for analysts):
+31. [ ] Sort and filter a table's view by clicking a column header (▲/▼) or typing in a filter row. It only changes what is shown, never the content or its hash, and a visible "sorted by qty ▼ · 3 of 6 rows shown · Clear" line says so.
+32. [ ] Show a column profile on hover or in a side panel: type, count, empty cells, distinct values, min / max / mean for numbers and the five most common values for text. Computed in Rust on demand, cached by table hash.
+33. [ ] Remember where an imported table came from (path and modified time, stored in `.canvas.yaml`, not in content). Offer **Reload from file**, which commits a new revision (marking downstream runs out of date), and show "source file changed" when it has. This is the monthly-export workflow.
+34. [ ] Preview before importing: show the first rows, detected delimiter, header row and column types, with options to change them, before the table is committed. Large files show progress and can be cancelled.
+35. [ ] Save a table as CSV or JSON from its `⋯` menu (File → Export…), and **Export all results** to `exports/` (YamlManifest task 2).
+36. [ ] After a re-run, show what changed in a derived table compared with its previous revision ("+2 rows, 3 cells changed · Show"), reusing `table_diff.rs`. Results changing silently is what erodes trust.
+37. [ ] Make tables easier to read: sticky header row, optional row numbers, auto-fitted column widths with drag to resize, full cell text on hover, empty cells shown as a faint `—`, and display-only number formatting (thousands separators, fixed decimals) per column.
+38. [ ] Show a newly created empty table as a small paste target ("Paste from a spreadsheet, drop a file, or start typing"), and accept a pasted block of cells straight into the grid while editing.
+
+Simpler screen:
+39. [ ] Slim the toolbar to four groups: **File**, **Add ▾** (Note, Table, Code step, Bridge, each with a one-line description), **Canvas | Flow**, and **Run all** with an out-of-date count. Move Align and Fit all to a **View** menu and to the right-click menu.
+40. [ ] Calm block headers: title in full contrast, kind and hash muted, buttons faded until hover or focus (still keyboard-reachable). Show the role as a coloured left edge plus a word only in technical mode.
+41. [ ] Render notes as simple Markdown (headings, lists, bold, inline code, links) in Read mode; keep plain text in Edit mode.
+42. [ ] Add a status bar along the bottom: save state, runs in progress, out-of-date count with **Run all**, selected block, and the UI scale control. Notices (tasks 7 and 21) live at its left end.
+43. [ ] Treat `Ctrl+S` / `Cmd+S` as "saved automatically" (a short notice) instead of doing nothing, since people press it out of habit.
+44. [ ] Add starting templates to New canvas: blank, the example, "Clean up a CSV", "Join two tables", "Monthly summary" and "Have → Want bridge". Each template opens with a note saying what to do first. Templates live in `lua/` next to `example.lua`.
+45. [ ] Add a minimap in the canvas corner (toggle in View) showing all blocks and the current view; click or drag to move the view.
 
 Accessibility and quality gates:
 25. [ ] Make blocks reachable by keyboard: `Tab` moves focus between blocks in dependency order with a visible focus ring, `Enter` edits, `Delete` deletes after confirmation. Turn on egui's AccessKit support so screen readers get block titles, roles and status.
