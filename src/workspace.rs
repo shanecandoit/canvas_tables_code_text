@@ -136,7 +136,10 @@ impl Workspace {
 
     /// Apply UI messages, then queue any runs they requested.
     pub fn apply(&mut self, messages: &[Msg]) -> Result<(), String> {
-        if messages.iter().any(|message| matches!(message, Msg::NewCanvas | Msg::LoadExample)) {
+        if messages
+            .iter()
+            .any(|message| matches!(message, Msg::NewCanvas | Msg::LoadExample))
+        {
             // Results from the old document must not update newly reused IDs.
             self.running.clear();
         }

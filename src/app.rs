@@ -250,8 +250,14 @@ pub enum Msg {
     },
     AlignBlocks,
     SetFlowMode(bool),
-    FitAll { width: f32, height: f32 },
-    ActualSize { width: f32, height: f32 },
+    FitAll {
+        width: f32,
+        height: f32,
+    },
+    ActualSize {
+        width: f32,
+        height: f32,
+    },
     RequestDelete(u64),
     RequestNewCanvas,
     RequestExample,
@@ -408,7 +414,11 @@ pub struct App {
 }
 
 #[derive(Clone, Copy)]
-enum Confirmation { Delete(u64), NewCanvas, LoadExample }
+enum Confirmation {
+    Delete(u64),
+    NewCanvas,
+    LoadExample,
+}
 
 type ImportResult = (u64, String, Pos2, Result<TableData, String>);
 
@@ -479,7 +489,9 @@ impl eframe::App for App {
         }
         while let Ok((generation, title, pos, result)) = self.imports_rx.try_recv() {
             self.imports_pending -= 1;
-            if generation != self.document_generation { continue; }
+            if generation != self.document_generation {
+                continue;
+            }
             match result {
                 Ok(data) => msgs.push(Msg::ImportTable { title, data, pos }),
                 Err(error) => self.status_message = format!("Import failed: {error}"),
@@ -501,7 +513,8 @@ impl eframe::App for App {
         if let Some(confirmation) = self.confirmation {
             let mut close = false;
             egui::Window::new("Confirm change")
-                .collapsible(false).resizable(false)
+                .collapsible(false)
+                .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ctx, |ui| {
                     let text = match confirmation {
@@ -512,18 +525,28 @@ impl eframe::App for App {
                     ui.label(text);
                     ui.label("Uncommitted edits will be lost.");
                     ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() { close = true; }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
                         if ui.button("Confirm").clicked() {
                             match confirmation {
                                 Confirmation::Delete(id) => state_msgs.push(Msg::DeleteBlock(id)),
-                                Confirmation::NewCanvas => { self.document_generation += 1; state_msgs.push(Msg::NewCanvas); },
-                                Confirmation::LoadExample => { self.document_generation += 1; state_msgs.push(Msg::LoadExample); },
+                                Confirmation::NewCanvas => {
+                                    self.document_generation += 1;
+                                    state_msgs.push(Msg::NewCanvas);
+                                }
+                                Confirmation::LoadExample => {
+                                    self.document_generation += 1;
+                                    state_msgs.push(Msg::LoadExample);
+                                }
                             }
                             close = true;
                         }
                     });
                 });
-            if close { self.confirmation = None; }
+            if close {
+                self.confirmation = None;
+            }
         }
         frame_info.view_ms = phase_start.elapsed().as_secs_f64() * 1000.0;
         if !state_msgs.is_empty() {

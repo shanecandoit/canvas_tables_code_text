@@ -35,9 +35,13 @@ pub fn render(
                 canvas::render(ui, rect, model, msgs);
             }
             if model.blocks.is_empty() {
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER,
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
                     "Empty canvas — use + Text, + Code, + Table, or File → Load example",
-                    egui::FontId::proportional(15.0), egui::Color32::GRAY);
+                    egui::FontId::proportional(15.0),
+                    egui::Color32::GRAY,
+                );
             }
         });
 
@@ -55,11 +59,7 @@ pub fn render(
 
 /// The toolbar, drawn as a Foreground area across the top of the window.
 /// Returns its bottom edge, where the canvas starts.
-fn render_toolbar(
-    ctx: &egui::Context,
-    model: &RenderSnapshot,
-    msgs: &mut Vec<Msg>,
-) -> f32 {
+fn render_toolbar(ctx: &egui::Context, model: &RenderSnapshot, msgs: &mut Vec<Msg>) -> f32 {
     let screen = ctx.screen_rect();
     let area = egui::Area::new(egui::Id::new("toolbar"))
         .order(egui::Order::Foreground)
@@ -68,7 +68,7 @@ fn render_toolbar(
         .show(ctx, |ui| {
             let frame = egui::Frame::side_top_panel(ui.style()).show(ui, |ui| {
                 ui.set_width(screen.width() - 16.0);
-                ui.horizontal(|ui| toolbar_contents(ui, model, msgs));
+                ui.horizontal_wrapped(|ui| toolbar_contents(ui, model, msgs));
             });
             // The line a top panel draws along its bottom edge.
             let rect = frame.response.rect;
@@ -81,14 +81,20 @@ fn render_toolbar(
     area.response.rect.bottom()
 }
 
-fn toolbar_contents(
-    ui: &mut egui::Ui,
-    model: &RenderSnapshot,
-    msgs: &mut Vec<Msg>,
-) {
+fn toolbar_contents(ui: &mut egui::Ui, model: &RenderSnapshot, msgs: &mut Vec<Msg>) {
     ui.menu_button("File", |ui| {
-        if ui.button("New canvas…").clicked() { msgs.push(Msg::RequestNewCanvas); ui.close_menu(); }
-        if ui.button("Load example…").clicked() { msgs.push(Msg::RequestExample); ui.close_menu(); }
+        if ui.button("New canvas…").clicked() {
+            msgs.push(Msg::RequestNewCanvas);
+            ui.close_menu();
+        }
+        if ui.button("Load example…").clicked() {
+            msgs.push(Msg::RequestExample);
+            ui.close_menu();
+        }
+        if ui.button("Screenshot").clicked() {
+            msgs.push(Msg::TakeScreenshot);
+            ui.close_menu();
+        }
     });
     if ui.button("+ Text").clicked() {
         msgs.push(Msg::AddBlock(BlockKind::Text));
@@ -107,37 +113,59 @@ fn toolbar_contents(
         msgs.push(Msg::AlignBlocks);
     }
     ui.separator();
-    if ui.selectable_label(!model.flow_mode, "Canvas").on_hover_text("Freeform canvas").clicked() {
+    if ui
+        .selectable_label(!model.flow_mode, "Canvas")
+        .on_hover_text("Freeform canvas")
+        .clicked()
+    {
         msgs.push(Msg::SetFlowMode(false));
     }
-    if ui.selectable_label(model.flow_mode, "Flow").on_hover_text("Read blocks in dependency order").clicked() {
+    if ui
+        .selectable_label(model.flow_mode, "Flow")
+        .on_hover_text("Read blocks in dependency order")
+        .clicked()
+    {
         msgs.push(Msg::SetFlowMode(true));
     }
-    if ui.add_enabled(!model.flow_mode, egui::Button::new("Fit all"))
-        .on_hover_text("Fit every visible block on the canvas").clicked() {
-        msgs.push(Msg::FitAll { width: 0.0, height: 0.0 });
+    if ui
+        .add_enabled(!model.flow_mode, egui::Button::new("Fit all"))
+        .on_hover_text("Fit every visible block on the canvas")
+        .clicked()
+    {
+        msgs.push(Msg::FitAll {
+            width: 0.0,
+            height: 0.0,
+        });
     }
-    if !model.flow_mode && (model.camera.zoom - 1.0).abs() > 0.001
-        && ui.button("Actual size").on_hover_text("Return canvas blocks to full size").clicked() {
-        msgs.push(Msg::ActualSize { width: 0.0, height: 0.0 });
+    if !model.flow_mode
+        && (model.camera.zoom - 1.0).abs() > 0.001
+        && ui
+            .button("Actual size")
+            .on_hover_text("Return canvas blocks to full size")
+            .clicked()
+    {
+        msgs.push(Msg::ActualSize {
+            width: 0.0,
+            height: 0.0,
+        });
     }
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.label(format!("{} blocks", model.blocks.len()));
-        if ui.button("Screenshot").clicked() {
-            msgs.push(Msg::TakeScreenshot);
-        }
-    });
 }
 
 fn render_status(ctx: &egui::Context, model: &RenderSnapshot, status_message: &str) {
-    let message = if !status_message.is_empty() { Some(status_message) } else { model.notice.as_deref() };
+    let message = if !status_message.is_empty() {
+        Some(status_message)
+    } else {
+        model.notice.as_deref()
+    };
     if let Some(message) = message {
         egui::Area::new(egui::Id::new("status"))
             .order(egui::Order::Foreground)
             .anchor(Align2::LEFT_BOTTOM, Vec2::new(12.0, -12.0))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.label(egui::RichText::new(message).color(egui::Color32::from_rgb(230, 180, 80)));
+                    ui.label(
+                        egui::RichText::new(message).color(egui::Color32::from_rgb(230, 180, 80)),
+                    );
                 });
             });
     }

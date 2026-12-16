@@ -8,7 +8,6 @@
 //!
 //! Rendering emits `Msg`s; it never mutates the model.
 
-use egui::epaint::CubicBezierShape;
 use egui::{
     Align, Align2, Color32, CursorIcon, FontId, Key, Layout, PointerButton, Pos2, Rect, RichText,
     Sense, Stroke, Vec2,
@@ -152,15 +151,32 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
 
         if camera.zoom < 0.65 && !b.edit_mode {
             egui::Area::new(egui::Id::new(("compact-block", b.id)))
-                .fixed_pos(screen_pos).constrain(false).order(egui::Order::Middle)
+                .fixed_pos(screen_pos)
+                .constrain(false)
+                .order(egui::Order::Middle)
                 .show(ui.ctx(), |ui| {
                     let (card, response) = ui.allocate_exact_size(screen_size, Sense::click());
                     ui.painter().rect_filled(card, 3.0, Color32::from_gray(42));
-                    ui.painter().rect_stroke(card, 3.0, Stroke::new(1.0_f32, Color32::from_gray(110)));
-                    ui.painter().with_clip_rect(card).text(card.min + Vec2::splat(4.0), Align2::LEFT_TOP,
-                        &b.label, FontId::proportional(10.0), Color32::from_gray(220));
-                    if response.on_hover_text("Click to return to full size").clicked() {
-                        msgs.push(Msg::ActualSize { width: rect.width(), height: rect.height() });
+                    ui.painter().rect_stroke(
+                        card,
+                        3.0,
+                        Stroke::new(1.0_f32, Color32::from_gray(110)),
+                    );
+                    ui.painter().with_clip_rect(card).text(
+                        card.min + Vec2::splat(4.0),
+                        Align2::LEFT_TOP,
+                        &b.label,
+                        FontId::proportional(10.0),
+                        Color32::from_gray(220),
+                    );
+                    if response
+                        .on_hover_text("Click to return to full size")
+                        .clicked()
+                    {
+                        msgs.push(Msg::ActualSize {
+                            width: rect.width(),
+                            height: rect.height(),
+                        });
                     }
                 });
             continue;
@@ -257,12 +273,20 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, model: &RenderSnapshot, msgs: &mut 
                                     });
                                 }
                             }
-                            if ui.small_button("×").on_hover_text("Delete block…").clicked() {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Delete block…")
+                                .clicked()
+                            {
                                 msgs.push(Msg::RequestDelete(b.id));
                             }
                             if ui
                                 .small_button(if b.edit_mode { "✓" } else { "✏" })
-                                .on_hover_text(if b.edit_mode { "Commit changes (Ctrl+Enter)" } else { "Edit block" })
+                                .on_hover_text(if b.edit_mode {
+                                    "Commit changes (Ctrl+Enter)"
+                                } else {
+                                    "Edit block"
+                                })
                                 .clicked()
                             {
                                 if b.edit_mode {
@@ -642,52 +666,195 @@ fn aligned_cell(ui: &mut egui::Ui, text: RichText, right: bool) {
     }
 }
 
-/// Bezier arrows from a block's right edge to the next block's left edge:
-/// blue for tables feeding code, green for code writing tables.
+/// Route vertically stacked blocks through the gap between them. Edges that
+/// skip over a block use a lane outside the stack, so they stay visible.
 fn draw_arrows(painter: &egui::Painter, viewport: Rect, camera: &Camera, model: &RenderSnapshot) {
-    let find = |id: u64| model.blocks.iter().find(|block| block.id == id);
-    for arrow in &model.arrows {
-        let (Some(from), Some(to)) = (find(arrow.from), find(arrow.to)) else {
+    let screen_rect = |block: &CanvasBlock| {
+        Rect::from_min_size(
+            camera.world_to_screen(viewport.min, block.pos),
+            block.size * camera.zoom,
+        )
+    };
+    let visible: Vec<_> = model.blocks.iter().filter(|block| !block.hidden).collect();
+    let rightmost = visible
+        .iter()
+        .map(|block| screen_rect(block).right())
+        .fold(f32::NEG_INFINITY, f32::max);
+    let mut routes = Vec::new();
+    for (index, arrow) in model.arrows.iter().enumerate() {
+        let (Some(from), Some(to)) = (
+            visible.iter().find(|block| block.id == arrow.from),
+            visible.iter().find(|block| block.id == arrow.to),
+        ) else {
             continue;
         };
-        if from.hidden || to.hidden {
-            continue;
-        }
-        let start = camera.world_to_screen(
-            viewport.min,
-            from.pos + Vec2::new(from.size.x, from.size.y * 0.5),
-        );
-        let end = camera.world_to_screen(viewport.min, to.pos + Vec2::new(0.0, to.size.y * 0.5));
-        let bend = ((end.x - start.x).abs() * 0.5).max(40.0);
-        let color = if from.kind == BlockKind::Code {
-            OUTPUT_ARROW
+        let a = screen_rect(from);
+        let b = screen_rect(to);
+        let vertically_separated = a.bottom() <= b.top() || b.bottom() <= a.top();
+        let aligned = a.left() < b.right() && b.left() < a.right();
+        let (points, vertical) = if vertically_separated && aligned {
+            let downward = a.center().y < b.center().y;
+            let start = if downward {
+                a.center_bottom()
+            } else {
+                a.center_top()
+            };
+            let end = if downward {
+                b.center_top()
+            } else {
+                b.center_bottom()
+            };
+            let upper = start.y.min(end.y);
+            let lower = start.y.max(end.y);
+            let blocked = visible.iter().any(|other| {
+                let r = screen_rect(other);
+                other.id != from.id
+                    && other.id != to.id
+                    && r.bottom() > upper
+                    && r.top() < lower
+                    && r.left() < start.x.max(end.x)
+                    && r.right() > start.x.min(end.x)
+            });
+            if blocked {
+                let x = rightmost + 24.0 + (index % 8) as f32 * 9.0;
+                let start = a.right_center();
+                let end = b.right_center();
+                (
+                    vec![start, Pos2::new(x, start.y), Pos2::new(x, end.y), end],
+                    false,
+                )
+            } else {
+                (vec![start, end], true)
+            }
         } else {
-            INPUT_ARROW
-        };
-        painter.add(CubicBezierShape::from_points_stroke(
-            [
+            let left_to_right = a.center().x <= b.center().x;
+            let start = if left_to_right {
+                a.right_center()
+            } else {
+                a.left_center()
+            };
+            let end = if left_to_right {
+                b.left_center()
+            } else {
+                b.right_center()
+            };
+            let bend =
+                ((end.x - start.x).abs() * 0.5).max(40.0) * if left_to_right { 1.0 } else { -1.0 };
+            let controls = [
                 start,
                 start + Vec2::new(bend, 0.0),
                 end - Vec2::new(bend, 0.0),
                 end,
-            ],
-            false,
-            Color32::TRANSPARENT,
-            Stroke::new(1.5_f32, color),
+            ];
+            let points = (0..=24)
+                .map(|i| {
+                    let t = i as f32 / 24.0;
+                    let s = 1.0 - t;
+                    let value = controls[0].to_vec2() * s * s * s
+                        + controls[1].to_vec2() * 3.0 * s * s * t
+                        + controls[2].to_vec2() * 3.0 * s * t * t
+                        + controls[3].to_vec2() * t * t * t;
+                    Pos2::new(value.x, value.y)
+                })
+                .collect();
+            (points, false)
+        };
+        routes.push((arrow, from.kind == BlockKind::Code, a, b, points, vertical));
+    }
+    let hovered = painter
+        .ctx()
+        .pointer_hover_pos()
+        .filter(|p| viewport.contains(*p))
+        .and_then(|pointer| {
+            routes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (_, _, _, _, points, _))| {
+                    let distance = points
+                        .windows(2)
+                        .map(|line| crate::flow::distance_to_segment(pointer, line[0], line[1]))
+                        .fold(f32::INFINITY, f32::min);
+                    (distance < 7.0).then_some((index, distance))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(index, _)| index)
+        });
+    for (index, (arrow, output, a, b, points, vertical)) in routes.iter().enumerate() {
+        let active = hovered == Some(index);
+        let color = if active {
+            Color32::from_rgb(255, 218, 120)
+        } else if *output {
+            OUTPUT_ARROW
+        } else {
+            INPUT_ARROW
+        };
+        painter.add(egui::Shape::line(
+            points.clone(),
+            Stroke::new(if active { 2.5_f32 } else { 1.5_f32 }, color),
         ));
+        let end = *points.last().unwrap();
+        let direction = (end - points[points.len() - 2]).normalized();
+        let side = Vec2::new(-direction.y, direction.x);
         painter.add(egui::Shape::convex_polygon(
-            vec![end, end + Vec2::new(-9.0, -4.5), end + Vec2::new(-9.0, 4.5)],
+            vec![
+                end,
+                end - direction * 9.0 + side * 4.5,
+                end - direction * 9.0 - side * 4.5,
+            ],
             color,
             Stroke::NONE,
         ));
-        // Label the binding at the middle of the curve, on a dark backing so
-        // it stays readable over the dot grid.
-        let label =
+        let middle = if *vertical {
+            points[0] + (end - points[0]) * 0.5
+        } else {
+            points[points.len() / 2]
+        };
+        let galley =
             painter.layout_no_wrap(arrow.binding.clone(), FontId::proportional(10.0), color);
-        let middle = start + (end - start) * 0.5;
-        let label_rect = Rect::from_center_size(middle, label.size() + Vec2::new(6.0, 2.0));
-        painter.rect_filled(label_rect, 3.0, Color32::from_gray(27));
-        painter.galley(label_rect.min + Vec2::new(3.0, 1.0), label, color);
+        let label = Rect::from_center_size(
+            middle
+                + if *vertical {
+                    Vec2::new(galley.size().x * 0.5 + 7.0, 0.0)
+                } else {
+                    Vec2::ZERO
+                },
+            galley.size() + Vec2::new(6.0, 2.0),
+        );
+        // Avoid putting a label under a block; the full name remains available on hover.
+        if active
+            || (!label.intersects(*a)
+                && !label.intersects(*b)
+                && !visible.iter().any(|block| {
+                    block.id != arrow.from
+                        && block.id != arrow.to
+                        && label.intersects(screen_rect(block))
+                }))
+        {
+            painter.rect_filled(label, 3.0, Color32::from_gray(27));
+            painter.galley(label.min + Vec2::new(3.0, 1.0), galley, color);
+        }
+        if active {
+            let overlay = painter
+                .ctx()
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("arrow-highlight"),
+                ))
+                .with_clip_rect(viewport);
+            overlay.rect_stroke(*a, 3.0, Stroke::new(2.0_f32, color));
+            overlay.rect_stroke(*b, 3.0, Stroke::new(2.0_f32, color));
+            egui::show_tooltip_at_pointer(
+                painter.ctx(),
+                painter.layer_id(),
+                egui::Id::new(("canvas-edge", arrow.id)),
+                |ui| {
+                    ui.label(format!(
+                        "#{} → #{} · {}",
+                        arrow.from, arrow.to, arrow.binding
+                    ));
+                },
+            );
+        }
     }
 }
 

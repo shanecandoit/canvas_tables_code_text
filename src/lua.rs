@@ -206,7 +206,9 @@ fn message_value(lua: &Lua, message: &Msg) -> LuaResult<Table> {
         }
         Msg::NewCanvas => table.set("type", "new_canvas")?,
         Msg::LoadExample => table.set("type", "load_example")?,
-        Msg::RequestDelete(_) | Msg::RequestNewCanvas | Msg::RequestExample => table.set("type", "noop")?,
+        Msg::RequestDelete(_) | Msg::RequestNewCanvas | Msg::RequestExample => {
+            table.set("type", "noop")?
+        }
         Msg::DeleteBlock(id) => {
             table.set("type", "delete_block")?;
             table.set("id", *id)?;
